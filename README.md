@@ -11,11 +11,23 @@ English · [简体中文](READMEzhcn.md) · [繁體中文](READMEzhtw.md)
 An Application for custom plugins loading to **Minecraft 1.8.9** (*Badlion Optifine & Lunar Optifine*),also has the capability to launch Lunar Client directly, as well as launch Badlion Client via the Lunar launcher (both clients are limited to version 1.8.9 with OptiFine).
 
 Application screenshots :
+<img width="2560" height="1392" alt="a90f35b8e5604488654e0dd104b1b800" src="https://github.com/user-attachments/assets/3aadc208-ede0-49b7-90ed-4fe9ce4befd4" />
+<img width="2560" height="1392" alt="c7cc07fb066dbdf1521c100606aa049d" src="https://github.com/user-attachments/assets/6bad4ed2-5cf9-4865-a767-730a9d93c6f9" />
 
-<img width="918.75" height="604.5" alt="QQ_2026-12-16_10-50-00" src="https://github.com/user-attachments/assets/35fa448f-adff-43df-ae5e-fe342d48e5fb" />
-<img width="918.75" height="604.5" alt="QQ_2026-12-16_10-50-00" src="https://github.com/user-attachments/assets/4e3ea92c-1c57-4f4e-b1ee-4b3740714334" />
 
 [Download the latest version](https://github.com/GuangDongPerson/bridgetap-launcher/releases/latest) · [All releases](https://github.com/GuangDongPerson/bridgetap-launcher/releases) · [Changelog](CHANGELOG.md) · [Report bugs](https://github.com/GuangDongPerson/bridgetap-launcher/issues)
+
+# For Client Launching
+
+Xelun can automatically detect and directly launch Lunar Client 1.8.9 OptiFine and Badlion Client 1.8.9 OptiFine. It can cache the discovered Lunar Electron location, rediscover it when the cached path stops working, and enumerate or switch between accounts already signed in to Lunar Electron.
+
+Security details:
+- Processes are created through Rust Command with explicit executable paths and argument arrays. Xelun never invokes PowerShell, cmd.exe, or shell interpolation, preventing command injection and arbitrary script execution.
+- Account tokens are never returned to the WebView renderer or written to launch logs. Lunar's access token is supplied only to the local game JVM as required by its launch protocol; near expiry, it is refreshed only through official Microsoft and Minecraft HTTPS endpoints, with a backup and atomic replacement before updating the existing account file.
+- Badlion is launched through its installed native launcher module in a hidden background host, with no browser window or console window. The host receives configuration paths and launch parameters, not account tokens through environment variables.
+- Server quick-join addresses are validated before launch and values beginning with -- are rejected to prevent launch-argument injection. Badlion addresses are additionally normalized with the required multiplayer: prefix.
+- The game runs in a separate process group, so closing Xelun does not terminate a running game; normal launching does not request administrator privileges.
+- Log export is redacted by default and hides tokens, accounts, paths, IP addresses, UUIDs and related sensitive values. Raw export is allowed only after the user explicitly opts in.
 
 # For Bridgetap Plugin
 
