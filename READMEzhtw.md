@@ -12,11 +12,22 @@
 
 軟體實例截圖：
 
-<img width="918.75" height="604.5" alt="QQ_2026-12-16_10-50-00" src="https://github.com/user-attachments/assets/d6bdb26c-1206-4a48-b1be-2be2058a189e" />
-<img width="918.75" height="604.5" alt="QQ_2026-12-16_10-51-18" src="https://github.com/user-attachments/assets/b59f61bb-cb8a-4120-8387-e2aa058202e9" />
+<img width="2560" height="1392" alt="a1a29f13fae0eeca482eb3c9f410f2d0" src="https://github.com/user-attachments/assets/58ce0ae1-fc15-43c2-b5b6-5bdbd05246f6" />
+<img width="2560" height="1392" alt="2969d3108a1c1de926700bad8953b761" src="https://github.com/user-attachments/assets/3899db01-d164-496d-a586-eff868aed6ea" />
 
 [下載最新版本](https://github.com/GuangDongPerson/bridgetap-launcher/releases/latest) · [所有版本](https://github.com/GuangDongPerson/bridgetap-launcher/releases) · [更新日誌](CHANGE.md) · [報告問題](https://github.com/GuangDongPerson/bridgetap-launcher/issues)
 
+# 關於客戶端啟動
+Xelun 可以在啟動器內自動發現並直接啟動 Lunar Client 1.8.9 OptiFine 和 Badlion Client 1.8.9 OptiFine。啟動器可以儲存 Lunar Electron 的尋找結果，在路徑失效時自動重新偵測，並列舉、切換 Lunar Electron 中已經登入的帳號。
+
+安全性方面：
+- 所有進程均透過 Rust Command 和明確的參數陣列啟動，不呼叫 PowerShell、cmd.exe 或 Shell 拼接命令，避免命令注入和腳本執行風險。
+- 帳號令牌不會傳回給 WebView 前端，也不會寫入啟動日誌。 Lunar 的存取權杖僅在本地啟動時按客戶端協定傳給遊戲 JVM；接近過期時只呼叫 Microsoft 與 Minecraft 官方 HTTPS 端點刷新，並在寫回現有帳戶檔案前保留備份、使用原子替換。
+- Badlion 透過其本機原生啟動模組在隱藏後台宿主中運行，不建立瀏覽器視窗或控制台視窗；宿主只接收組態路徑和啟動參數，不透過環境變數傳遞帳號權杖。
+- 雙擊伺服器快速加入前會嚴格校驗伺服器位址，拒絕以 -- 開頭的參數注入；Badlion 位址也會補充其要求的 multiplayer: 前綴。
+- 遊戲進程使用獨立進程組啟動，關閉 Xelun 不會連帶關閉正在執行的遊戲；普通啟動也不會主動請求管理員權限。
+- 日誌匯出預設脫敏，能夠隱藏 Token、帳號、路徑、IP 和 UUID 等敏感資訊；只有使用者主動勾選後才允許匯出原始內容。
+- 
 # 關於 Bridgetap 插件
 
 - 從 Bridgetap Launcher v2.0.0 （已更名為 Xelun 啟動器） 版本開始，Bridgetap 將以插件形式整合在軟體中。                                        
