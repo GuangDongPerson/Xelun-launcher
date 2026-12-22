@@ -16,6 +16,7 @@
 
 mod assets;
 mod builtin;
+mod client_launch;
 mod http;
 mod inject;
 mod ipc;
@@ -24,8 +25,10 @@ mod maintenance;
 mod mcp;
 mod media;
 mod net;
+mod playtime;
 mod plugins;
 mod presence;
+mod servers;
 mod state;
 mod store;
 mod sys;
@@ -57,6 +60,9 @@ pub enum UserEvent {
 
 static PROXY: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
 static DIMMED: AtomicBool = AtomicBool::new(false);
+static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static EXIT_STARTED: AtomicBool = AtomicBool::new(false);
+static EXIT_WATCHDOG: AtomicBool = AtomicBool::new(false);
 
 /// The single-instance mutex, kept as the raw handle value.
 ///
@@ -138,11 +144,65 @@ pub fn request_show() {
 }
 
 pub fn request_quit() {
+    EXIT_REQUESTED.store(true, Ordering::SeqCst);
+    sys::log("shutdown: requested");
+    // The proxy event is the normal wake-up. A direct no-op message to the main window is the
+    // belt-and-braces path for the rare case where the proxy's private wake window is ignored.
+    // The event-loop callback checks EXIT_REQUESTED before dispatching any event.
+    if let Some(window) = main_window() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_NULL};
+        unsafe {
+            let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
+        }
+    }
     if let Ok(slot) = PROXY.lock() {
         if let Some(proxy) = slot.as_ref() {
             let _ = proxy.send_event(UserEvent::Quit);
         }
     }
+    arm_exit_watchdog();
+}
+
+/// Guarantee that even a stuck WebView/COM teardown cannot turn "Quit" into an invisible process.
+fn arm_exit_watchdog() {
+    if EXIT_WATCHDOG.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        sys::log("shutdown: watchdog forcing process exit");
+        std::process::exit(0);
+    });
+}
+
+/// Run the one shutdown sequence shared by tray Quit, the caption close button, page controls,
+/// elevation, uninstall, and update handoff.
+fn begin_shutdown(app: &Shared, window: &tao::window::Window) {
+    if EXIT_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let maximized = window.is_maximized();
+    // Hide first: cleanup must never leave a black WebView surface on screen while a background
+    // service is being released.
+    window.set_visible(false);
+    if let Ok(mut state) = app.lock() {
+        let saved = state::write_app_settings(
+            &mut state,
+            &json!({ "windowMaximized": maximized }),
+        );
+        sys::log(&format!(
+            "shutdown: windowMaximized={}",
+            saved["windowMaximized"].as_bool().unwrap_or(false)
+        ));
+    }
+    sys::log("shutdown: started");
+    // Exit must not join an MCP worker blocked in a keep-alive request, and Discord cleanup is
+    // already asynchronous. The OS owns final resource release once the event loop returns.
+    mcp::shutdown_for_exit();
+    presence::stop();
+    sys::destroy_tray();
+    sys::log("shutdown: event loop exiting");
 }
 
 /// Kept for the tray menu's foreground step; the window handle lives on this thread, so nothing to do.
@@ -262,7 +322,7 @@ fn main() {
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     );
-    let (port, url) = match http::start(token) {
+    let (port, url) = match http::start(token, app.clone()) {
         Ok(pair) => pair,
         Err(error) => {
             sys::log(&format!("http: cannot start ({error})"));
@@ -418,6 +478,16 @@ fn main() {
         let start = logtail::reset(&local);
         logtail::spawn(local, proxy.clone(), start);
     }
+    {
+        let local = app.lock().unwrap().local.clone();
+        let emitter = proxy.clone();
+        playtime::start(local, move |payload| {
+            let _ = emitter.send_event(UserEvent::Emit {
+                channel: "playtime:changed".into(),
+                payload,
+            });
+        });
+    }
 
     // The window surface is painted before WebView2 has drawn anything: on a cold start that is the
     // stretch where the compositor holds an empty frame. Left at the default that frame is white, and a
@@ -428,7 +498,18 @@ fn main() {
     // 一整块高亮白就是这次要消掉的闪。用主题自己的底色画它，这段等待就看不见了——窗口一出现就是它
     // 即将变成的样子。
     let surface = surface_color(&app);
-    let resolved = state::resolved_theme(&app.lock().unwrap().theme).to_string();
+    let (theme_mode, resolved) = {
+        let state = app.lock().unwrap();
+        let payload = state::theme_payload(&state);
+        (
+            state.theme.clone(),
+            payload["resolved"].as_str().unwrap_or("light").to_string(),
+        )
+    };
+    let start_maximized = app
+        .lock()
+        .map(|state| state.settings["windowMaximized"].as_bool() == Some(true))
+        .unwrap_or(false);
 
     let window = WindowBuilder::new()
         .with_title(WINDOW_TITLE)
@@ -450,6 +531,9 @@ fn main() {
     // Centre before showing, so the first frame is already in the right place: centring a visible
     // window shows the user a window jumping across the screen.
     // 先居中再显示，第一帧就在正确位置：对已经可见的窗口居中，用户看到的是它横跳一下。
+    // Always establish the normal-size restored rectangle before any later maximize call. Tao's
+    // set_maximized uses SW_MAXIMIZE, and without this centred normal rectangle Windows returns an
+    // unmaximized window to the left/top side instead of the centred default.
     center_on_work_area(&window);
     MAIN_HWND.store(window.hwnd() as isize, Ordering::Relaxed);
     drop_window_frame(&window);
@@ -523,7 +607,7 @@ fn main() {
 
     let load_proxy = proxy.clone();
     let webview = builder
-        .with_initialization_script(&boot_theme_script(&resolved))
+        .with_initialization_script(&boot_theme_script(&theme_mode, &resolved))
         .with_initialization_script(include_str!("bridge.js"))
         .with_on_page_load_handler(move |event, _url| {
             // `Finished` means the document, its stylesheets and its scripts are in. That is the
@@ -626,6 +710,11 @@ fn main() {
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        if EXIT_REQUESTED.load(Ordering::SeqCst) {
+            begin_shutdown(&app, &window);
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
         // Tray clicks arrive as thread messages, not tao events; drain before parking.
         // 托盘点击是线程消息而不是 tao 事件；睡下之前先排空。
         sys::drain_messages();
@@ -646,9 +735,7 @@ fn main() {
                 }
                 other => {
                     sys::log(&format!("window: closing ({other:?})"));
-                    mcp::shutdown();
-                    presence::stop();
-                    sys::destroy_tray();
+                    begin_shutdown(&app, &window);
                     *control_flow = ControlFlow::Exit;
                 }
             },
@@ -674,7 +761,7 @@ fn main() {
                 });
             }
             Event::UserEvent(UserEvent::Show) => {
-                WINDOW_SHOWN.store(true, Ordering::Relaxed);
+                let first_show = !WINDOW_SHOWN.swap(true, Ordering::Relaxed);
                 // Restore before showing, and pull the window to the front with the window manager
                 // rather than only with `set_focus`. `set_focus` alone is refused whenever this
                 // process is not already the foreground one, and a window that is technically
@@ -684,15 +771,19 @@ fn main() {
                 // 是前台进程时，单独 `set_focus` 会被拒绝；而一个技术上可见、却仍然停留在用户正在看的
                 // 应用后面的窗口，读起来就是"什么都没发生"——托盘双击失灵正是这么被报告的。
                 window.set_minimized(false);
+                if first_show && start_maximized {
+                    // Defer the first maximize until the page is ready. Calling with_maximized on
+                    // the builder invokes SW_MAXIMIZE before this event and can flash an empty
+                    // fullscreen frame during startup.
+                    window.set_maximized(true);
+                }
                 window.set_visible(true);
                 raise_window(&window);
                 force_foreground(&window);
                 window.set_focus();
             }
             Event::UserEvent(UserEvent::Quit) => {
-                mcp::shutdown();
-                presence::stop();
-                sys::destroy_tray();
+                begin_shutdown(&app, &window);
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::Reply { id, payload }) => {
@@ -840,16 +931,14 @@ fn handle_ipc(
                         window.set_visible(false);
                         sys::log("window: hidden to tray (closeAction=tray)");
                     } else {
-                        // Telling the shell to drop the icon before the process ends is what keeps a
-                        // ghost tray icon from sitting there until the pointer happens to hover it:
-                        // an icon is only removed by `NIM_DELETE`.
-                        // 在进程结束前告诉外壳删掉图标，才不会留下一个幽灵托盘图标一直挂到指针偶然扫过：
-                        // 图标只会被 `NIM_DELETE` 移除。
-                        mcp::shutdown();
-                        presence::stop();
-                        sys::destroy_tray();
-                        std::process::exit(0);
+                        request_quit();
                     }
+                }
+                // Refusing the mandatory legal confirmation must end the application even when the
+                // close button is configured to minimize to the tray.
+                // 拒绝强制法律确认时必须真正结束应用，即使关闭按钮被配置为最小化到托盘。
+                "quit" => {
+                    request_quit();
                 }
                 _ => {}
             }
@@ -898,8 +987,8 @@ fn handle_ipc(
             let relaunched = winutil::relaunch_elevated();
             reply(webview, id, &json!({ "ok": relaunched }));
             if relaunched {
-                mcp::shutdown();
-                std::process::exit(0);
+                release_single_instance();
+                request_quit();
             }
         }
         // Two audiences, two shapes. `runScan()` in the page reads the *return value* as an array to
@@ -917,9 +1006,71 @@ fn handle_ipc(
             });
             reply(webview, id, &Value::Array(targets));
         }
-        "log:export" => {
+        // Discovery reads the Lunar runtime, token renewal may make an HTTPS request, and process
+        // creation is still filesystem/OS work. None of it belongs on the window event loop; the
+        // reply is sent as soon as the child process exists, never when the game exits.
+        // 运行时发现要读取 Lunar 目录、令牌续期可能发出 HTTPS 请求，进程创建也属于文件系统/系统调用。
+        // 这些都不该跑在窗口事件循环上；子进程一创建就回包，绝不等待游戏退出。
+        "client:launch" | "client:launch-selected" | "client:launch-server" => {
+            let target = args
+                .first()
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let use_selected = channel == "client:launch-selected";
+            let server = channel == "client:launch-server";
             let local = app.lock().unwrap().local.clone();
-            reply(webview, id, &maintenance::export_logs(&local));
+            let sender = proxy.clone();
+            let progress_sender = sender.clone();
+            let progress: client_launch::LaunchProgress = Arc::new(move |payload| {
+                let _ = progress_sender.send_event(UserEvent::Emit {
+                    channel: "client-launch:progress".into(),
+                    payload,
+                });
+            });
+            std::thread::spawn(move || {
+                let payload = if server {
+                    client_launch::launch_selected_server_observed(&local, &target, progress)
+                } else if use_selected {
+                    client_launch::launch_selected_observed(&local, progress)
+                } else {
+                    client_launch::launch_observed(&local, &target, progress)
+                };
+                let actual_target = payload["target"].as_str().unwrap_or(&target).to_string();
+                mcp::publish_event(
+                    "launcher.client.launched",
+                    json!({ "target": actual_target, "result": payload }),
+                );
+                let _ = sender.send_event(UserEvent::Reply { id, payload });
+            });
+        }
+        "servers:saved" => {
+            let local = app.lock().unwrap().local.clone();
+            reply(webview, id, &servers::saved(&local));
+        }
+        // Each card requests its own status independently, so the saved list can appear immediately
+        // and one slow host never blocks the result of another.
+        // 每张卡片独立请求自己的状态，因此保存列表能立即出现，慢主机也不会阻塞其它主机返回。
+        "servers:probe" => {
+            let local = app.lock().unwrap().local.clone();
+            let sender = proxy.clone();
+            let index = args.first().and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+            std::thread::spawn(move || {
+                let payload = servers::probe_saved(&local, index);
+                let _ = sender.send_event(UserEvent::Reply { id, payload });
+            });
+        }
+        "log:export" => {
+            let include_sensitive = args
+                .first()
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let local = app.lock().unwrap().local.clone();
+            let sender = proxy.clone();
+            std::thread::spawn(move || {
+                let payload = maintenance::export_logs(&local, include_sensitive);
+                let _ = sender.send_event(UserEvent::Reply { id, payload });
+            });
         }
         "app:uninstall" => {
             let keep = args
@@ -932,13 +1083,10 @@ fn handle_ipc(
             };
             let result = maintenance::uninstall(&user_data, &local, keep);
             reply(webview, id, &result);
-            mcp::shutdown();
-            presence::stop();
             let _ = sys::sync_autostart(false, &sys::launch_target());
-            sys::destroy_tray();
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(3));
-                std::process::exit(0);
+                request_quit();
             });
         }
         // The three slow channels: HTTP must not run on the event-loop thread, so the reply is
@@ -961,9 +1109,22 @@ fn handle_ipc(
         // 事件循环——字节在路上时窗口得照常绘制。
         "media:share" | "media:web-viewer" => {
             let file = args.first().and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mode = args.get(1).and_then(|v| v.as_str()).unwrap_or("auto").to_string();
+            let supplied_cookie = args.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // A verification page rendered in the embedded view stores its Alibaba Cloud cookies in
+            // WebView2's own jar. Always merge that jar with any cookies from the challenged
+            // response: the response may seed `acw_tc`, while solving the page in WebView2 produces
+            // the `acw_sc__v2` value the retry needs. Prefer the live WebView value on collisions.
+            let webview_cookies = webview
+                .cookies_for_url(crate::media::DOMESTIC_SITE)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|item| (item.name().to_string(), item.value().to_string()))
+                .collect::<Vec<_>>();
+            let cookie = crate::media::merge_cookie_header(&webview_cookies, &supplied_cookie);
             let sender = proxy.clone();
             std::thread::spawn(move || {
-                let payload = media::share(&file);
+                let payload = media::share_with_mode(&file, &mode, &cookie);
                 let _ = sender.send_event(UserEvent::Reply { id, payload });
             });
         }
@@ -1042,10 +1203,8 @@ fn handle_ipc(
                 }
                 let _ = sender.send_event(UserEvent::Reply { id, payload: result });
                 if started {
-                    presence::stop();
-                    mcp::shutdown();
                     std::thread::sleep(std::time::Duration::from_millis(500));
-                    std::process::exit(0);
+                    request_quit();
                 }
             });
         }
@@ -1102,7 +1261,11 @@ fn handle_ipc(
             let payload = ipc::dispatch(app, other, args);
             if matches!(
                 other,
-                "settings:write-app"
+                "theme:set"
+                    | "theme:set-custom-base"
+                    | "theme:pick-background"
+                    | "theme:clear-background"
+                    | "settings:write-app"
                     | "settings:write-mod"
                     | "plugin:set-enabled"
                     | "plugin:config-write"
@@ -1172,11 +1335,9 @@ fn reply(webview: &wry::WebView, id: u64, payload: &Value) {
 /// <p>这两个字面量就是 `styles/tokens.css` 里的 `--bg`（深色 `#0a0a0a`、浅色 `#f4f4f4`）。它们必须
 /// 一致，否则"窗口表面"与"文档首帧"之间会出现一道颜色台阶——那是另一种闪，不是更小的闪。
 fn surface_color(app: &Shared) -> (u8, u8, u8, u8) {
-    let mode = app.lock().unwrap().theme.clone();
-    match state::resolved_theme(&mode) {
-        "dark" => (10, 10, 10, 255),
-        _ => (244, 244, 244, 255),
-    }
+    let state = app.lock().unwrap();
+    let (red, green, blue) = state::theme_canvas_rgb(&state.theme, &state.theme_custom_base);
+    (red, green, blue, 255)
 }
 
 /// Pin `data-theme` before the first stylesheet resolves, so the document never paints in the wrong
@@ -1191,13 +1352,13 @@ fn surface_color(app: &Shared) -> (u8, u8, u8, u8) {
 /// <p>页面自带 `prefers-color-scheme` 兜底，但 WebView2 对这条查询的回答来自它自己的默认值，它不知道
 /// 启动器的设置。初始化脚本在 document start 运行——早于页面自己的任何脚本——所以首帧布局之前这个
 /// 属性就已经在了。
-fn boot_theme_script(theme: &str) -> String {
+fn boot_theme_script(mode: &str, theme: &str) -> String {
     // Re-applied on DOMContentLoaded because the HTML element is not guaranteed to exist at
     // document start; `setAttribute` on a null element would be the one silent failure here.
     // 在 DOMContentLoaded 时再设一次，因为 document start 阶段不保证 HTML 元素已经存在；对 null
     // 元素调 `setAttribute` 会是这里唯一一种静默失败。
-    let template = "(function(){var t='__THEME__';function a(){var d=document.documentElement;if(d&&d.getAttribute('data-theme')!==t){d.setAttribute('data-theme',t);}}a();document.addEventListener('DOMContentLoaded',a,{once:true});})();";
-    template.replace("__THEME__", theme)
+    let template = "(function(){var m='__MODE__',t='__THEME__';function a(){var d=document.documentElement;if(!d){return;}d.setAttribute('data-mode',m);d.setAttribute('data-palette',m);d.setAttribute('data-theme',t);}a();document.addEventListener('DOMContentLoaded',a,{once:true});})();";
+    template.replace("__MODE__", mode).replace("__THEME__", theme)
 }
 
 /// Window drag, driven by the page instead of by the window manager.

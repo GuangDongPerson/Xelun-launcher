@@ -9,7 +9,7 @@
 //! UAC 提示与以前一样。
 
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
@@ -26,31 +26,16 @@ fn wide(text: &str) -> Vec<u16> {
         .collect()
 }
 
-pub fn open_path(path: &Path) {
-    let target = wide(&path.to_string_lossy());
-    let verb = wide("open");
-    unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
-}
-
 /// Open a URL in the user's default browser.
 ///
-/// <p>Same `ShellExecuteW` as {@link open_path}, different kind of target: a URL is resolved by the
-/// shell's protocol handler. That is what Electron's `shell.openExternal` did, and it is why an
+/// <p>`ShellExecuteW` resolves a URL through the shell's protocol handler. That is what Electron's
+/// `shell.openExternal` did, and it is why an
 /// `https://` link must never be navigated inside the embedded view — the app would become a browser
 /// with no address bar and no way back.
 ///
 /// 用用户默认浏览器打开一个 URL。
 ///
-/// <p>与 {@link open_path} 同一个 `ShellExecuteW`，只是目标不同：URL 由外壳的协议处理器解析。这正是
+/// <p>`ShellExecuteW` 会通过外壳的协议处理器解析 URL。这正是
 /// Electron 的 `shell.openExternal` 做的事，也是 `https://` 链接绝不能在嵌入式视图里导航的原因——
 /// 那样应用就变成了一个没有地址栏、也退不回来的浏览器。
 pub fn open_external(url: &str) {
@@ -68,154 +53,143 @@ pub fn open_external(url: &str) {
     }
 }
 
-/// Show `path` in Explorer: the item itself when it exists, its folder otherwise.
+/// Show `path` in Explorer: open directories themselves and select files in their parent folder.
 ///
-/// <p>Two things went wrong with the first version, and the second one is why the button opened
-/// Documents instead of the replay folder.
+/// The reliable route is Explorer's own command line, with only the path quoted:
+/// `explorer.exe /select,"C:\...\file"`. The `/select,` switch must stay outside those quotes.
+/// `SHOpenFolderAndSelectItems` proved unreliable when called from the WebView event-loop thread:
+/// it could return `S_OK` while Explorer silently landed on Home/Desktop, so the CLI is the primary
+/// path and the shell PIDL helpers remain only as a fallback when `explorer.exe` cannot be spawned.
 ///
-/// <p>**It shelled out to `explorer.exe /select,<path>` with the path as a `Command::arg`.** Rust
-/// quotes any argument that contains a space, and the quoting is applied to the *whole* argument —
-/// `explorer.exe "/select,C:\…\Success 17.80s 2026-12-13 06-11-04.btreplay"`. Explorer looks for the
-/// `/select,` switch at the start of the raw command line, and a leading quote means it does not find
-/// one; it then treats what is left as a path it cannot resolve and falls back to its default folder.
-/// On this machine that is Documents. A replay name containing a space is the normal case, not an
-/// edge case — the plugin names them after the run.
-///
-/// <p>**There was no way to tell failure apart from success.** `Command::spawn` only says a process
-/// started; `explorer.exe` exits 1 either way. The IPC handler answered `{"ok": true}` unconditionally,
-/// so the UI could not report anything even if it had wanted to.
-///
-/// <p>So: `SHOpenFolderAndSelectItems` first — the API Explorer implements, which takes an ITEMIDLIST
-/// instead of a command line string and therefore cannot be broken by a space, a quote or a `&`. When
-/// that fails (an older shell, a path the shell cannot parse), the `explorer` fallback is kept but
-/// built with `raw_arg` so only the path is quoted, never the switch.
-///
-/// 在资源管理器里显示 `path`：存在就选中它本身，否则打开它所在的目录。
-///
-/// <p>第一版有两处错，第二处正是那个按钮打开「文档」而不是回放目录的原因。
-///
-/// <p>**它用 `Command::arg` 拼了 `explorer.exe /select,<路径>`。** Rust 会给任何含空格的参数加引号，
-/// 而引号加在**整个**参数外面——`explorer.exe "/select,C:\…\Success 17.80s 2026-12-13 06-11-04.btreplay"`。
-/// 资源管理器是在原始命令行开头找 `/select,` 这个开关的，前面多一个引号它就找不着；于是把剩下的东西
-/// 当成一个解析不了的路径，退回自己的默认目录。在这台机器上那就是「文档」。回放文件名里带空格是常态
-/// 而不是边角情况——插件就是按这一局的信息给它们命名的。
-///
-/// <p>**失败与成功没法区分。** `Command::spawn` 只说明进程起来了；`explorer.exe` 两种情况都退 1。
-/// IPC 处理函数无条件回 `{"ok": true}`，所以界面就算想报错也报不出来。
-///
-/// <p>所以：先用 `SHOpenFolderAndSelectItems`——资源管理器自己实现的那个 API，收的是 ITEMIDLIST
-/// 而不是命令行字符串，因此不会被空格、引号或 `&` 弄坏。它失败时（旧外壳、外壳解析不了的路径）保留
-/// `explorer` 兜底，但改用 `raw_arg`，只给路径加引号，绝不给开关加。
+/// 在资源管理器中显示路径：目录直接打开，文件则打开其父目录并选中。页面传来的子目录路径使用
+/// 正斜杠，进入这里后先统一为 Windows 路径分隔符，再交给 explorer.exe，避免它解析失败后退回
+/// 桌面或文档。
 pub fn reveal(path: &Path) -> Result<(), String> {
-    let target = if path.exists() {
-        path.to_path_buf()
-    } else if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
-        // The file is gone (deleted from another window, or renamed by the plugin). Landing in its
-        // folder is still useful; the caller gets an error so it can say which happened.
-        // 文件已经不在了（在别的窗口删掉，或被插件改名）。落到它所在的目录仍然有用；调用方会拿到一个
-        // 错误，好据此说明是哪一种情况。
-        let opened = shell_select(parent);
-        return match opened {
-            Ok(()) => Err("missing".into()),
-            Err(error) => Err(error),
-        };
-    } else {
+    let normalized = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
+    let path = normalized.as_path();
+    if !path.exists() {
+        // The file was removed or renamed after the page rendered. Open its containing directory,
+        // while preserving the `missing` result so the UI can explain what happened.
+        if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+            let _ = explorer_open(parent).or_else(|_| shell_open_folder(parent));
+            return Err("missing".into());
+        }
         return Err("missing".into());
-    };
+    }
 
-    if shell_select(&target).is_ok() {
+    if explorer_open(path).is_ok() {
         return Ok(());
     }
-    if explorer_select(&target).is_ok() {
+
+    let result = if path.is_dir() {
+        shell_open_folder(path)
+    } else {
+        shell_select_file(path)
+    };
+    if result.is_ok() {
         return Ok(());
     }
-    // Last resort: open the folder without a selection, so the user is at least in the right place.
-    // 最后一招：只打开目录、不选中，至少人站在了对的地方。
-    let folder = target.parent().unwrap_or(&target);
-    if folder.is_dir() {
-        open_path(folder);
-        return Ok(());
-    }
-    Err("unavailable".into())
+    result
 }
 
-/// Opens the containing folder with `target` selected, through the shell API.
-///
-/// <p>Passing the item's own pidl with a count of zero is the documented way to say "select this item
-/// in whatever folder holds it" — the shell resolves the parent itself, which is exactly the bit this
-/// code should not be reimplementing.
-///
-/// 通过外壳 API 打开所在目录并选中 `target`。
-///
-/// <p>用条目自己的 pidl、计数传 0，是"在它所属的目录里选中它"的文档写法——父目录由外壳自己解析，
-/// 而这正是这段代码不该重新实现的部分。
-fn shell_select(target: &Path) -> Result<(), String> {
+/// Opens a directory PIDL in Explorer.
+fn shell_open_folder(folder: &Path) -> Result<(), String> {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
 
-    let name = wide(&target.to_string_lossy());
+    let name = wide(&folder.to_string_lossy());
     unsafe {
-        // The shell API needs an apartment. Several threads call `reveal` and the event loop never
-        // initialises COM, so do it here; S_FALSE means "already initialised on this thread" and does
-        // not need a matching uninitialise, while RPC_E_CHANGED_MODE means somebody else picked the
-        // other model — both still work for this call.
-        // 外壳 API 需要一个套间。多个线程都会调 `reveal`，而事件循环从不初始化 COM，所以在这里做；
-        // S_FALSE 表示"本线程已初始化"、不需要配对的反初始化，RPC_E_CHANGED_MODE 表示别人选了另一种
-        // 模型——这两种情况对本次调用都仍然可用。
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let owned = hr.is_ok() && hr != windows::Win32::Foundation::S_FALSE;
         let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-        let parsed = SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut pidl, 0, None);
-        let mut problem = None;
-        if parsed.is_err() || pidl.is_null() {
-            problem = Some("shell-parse".to_string());
-        } else {
-            // Passing the item's own pidl with a count of zero is the documented way to say "select
-            // this item in whatever folder holds it" — the shell resolves the parent itself.
-            // 用条目自己的 pidl、计数传 0，是"在它所属的目录里选中它"的文档写法——父目录由外壳自己解析。
-            let result = SHOpenFolderAndSelectItems(pidl, None, 0);
+        let result = SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut pidl, 0, None)
+            .and_then(|()| {
+                if pidl.is_null() {
+                    return Err(windows::core::Error::from_win32());
+                }
+                SHOpenFolderAndSelectItems(pidl, None, 0)
+            });
+        if !pidl.is_null() {
             ILFree(Some(pidl));
-            if result.is_err() {
-                problem = Some("shell-open".to_string());
-            }
         }
         if owned {
             CoUninitialize();
         }
-        match problem {
-            None => Ok(()),
-            Some(error) => Err(error),
-        }
+        result.map_err(|_| "shell-open".to_string())
     }
 }
 
-/// The `explorer.exe /select,"path"` fallback, with the quoting done by hand.
-///
-/// <p>`raw_arg` writes the argument into the command line verbatim, which is the only way to keep the
-/// quote inside the argument instead of around it. That difference is the whole bug: the switch has to
-/// be outside the quotes for Explorer to find it.
-///
-/// `explorer.exe /select,"path"` 兜底，引号自己写。
-///
-/// <p>`raw_arg` 把参数原样写进命令行，这是唯一能让引号**落在参数内部**而不是包在外面的办法。这个差别
-/// 就是整个 bug：开关必须在引号外面，资源管理器才找得到它。
-fn explorer_select(target: &Path) -> Result<(), String> {
+/// Opens the containing directory and selects the file using its child PIDL.
+fn shell_select_file(target: &Path) -> Result<(), String> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
+
+    let parent = target.parent().filter(|parent| parent.is_dir()).ok_or("shell-parse")?;
+    let parent_name = wide(&parent.to_string_lossy());
+    let target_name = wide(&target.to_string_lossy());
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let owned = hr.is_ok() && hr != windows::Win32::Foundation::S_FALSE;
+        let mut parent_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let mut target_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let result = SHParseDisplayName(PCWSTR(parent_name.as_ptr()), None, &mut parent_pidl, 0, None)
+            .and_then(|()| SHParseDisplayName(
+                PCWSTR(target_name.as_ptr()), None, &mut target_pidl, 0, None,
+            ))
+            .and_then(|()| {
+                if parent_pidl.is_null() || target_pidl.is_null() {
+                    return Err(windows::core::Error::from_win32());
+                }
+                let child = windows::Win32::UI::Shell::ILFindLastID(target_pidl);
+                if child.is_null() {
+                    return Err(windows::core::Error::from_win32());
+                }
+                SHOpenFolderAndSelectItems(parent_pidl, Some(&[child as *const ITEMIDLIST]), 0)
+            });
+        if !target_pidl.is_null() {
+            ILFree(Some(target_pidl));
+        }
+        if !parent_pidl.is_null() {
+            ILFree(Some(parent_pidl));
+        }
+        if owned {
+            CoUninitialize();
+        }
+        result.map_err(|_| "shell-open".to_string())
+    }
+}
+
+/// Explorer fallback: open a directory itself, or select a file without quoting the switch.
+fn explorer_open(target: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
-    let text = target.to_string_lossy();
-    // A path cannot contain a quote on Windows, so there is nothing to escape; the parentheses are
-    // here only to keep the format string honest about that.
-    // Windows 路径不可能含引号，所以没有要转义的东西；括号只是让这行格式串如实说明这一点。
-    if text.contains('"') || text.contains('\n') {
-        return Err("shell-open".into());
-    }
-    let arg = format!("/select,\"{text}\"");
+    let arg = explorer_argument(target)?;
     std::process::Command::new("explorer.exe")
         .raw_arg(arg)
         .spawn()
         .map(|_| ())
         .map_err(|_| "shell-open".to_string())
+}
+
+/// Explorer's raw argument. The switch stays outside the quotes; quoting `/select,` together with
+/// the path is what used to make Explorer fall back to Desktop/Documents.
+fn explorer_argument(target: &Path) -> Result<String, String> {
+    // The page identifies nested files with a forward slash (`defaults/Fall Island.btisland`).
+    // Windows APIs accept that mixed separator, but explorer.exe's `/select` parser does not: it
+    // silently falls back to Desktop/Documents. Normalize before building the command line.
+    // 页面用正斜杠标识子目录文件；Windows API 能接受，但 explorer.exe 的 `/select` 解析会失败并
+    // 退回桌面/文档。构造命令行前必须先统一成反斜杠。
+    let text = target.to_string_lossy().replace('/', "\\");
+    if text.contains('"') || text.contains('\n') {
+        return Err("shell-open".into());
+    }
+    Ok(if target.is_dir() {
+        format!("\"{text}\"")
+    } else {
+        format!("/select,\"{text}\"")
+    })
 }
 
 /// The shell's Open dialog, filtered to one extension. `None` means the user cancelled.
@@ -235,6 +209,26 @@ pub fn pick_file(
     label: &str,
     extension: &str,
 ) -> Option<std::path::PathBuf> {
+    pick_file_pattern(owner, title, label, &format!("*.{extension}"))
+}
+
+/// Choose one of the still-image formats the embedded Chromium can decode.
+/// 选择内嵌 Chromium 能解码的静态图片格式之一。
+pub fn pick_image(owner: Option<HWND>, title: &str) -> Option<std::path::PathBuf> {
+    pick_file_pattern(
+        owner,
+        title,
+        "图片文件",
+        "*.png;*.jpg;*.jpeg;*.webp;*.bmp",
+    )
+}
+
+fn pick_file_pattern(
+    owner: Option<HWND>,
+    title: &str,
+    label: &str,
+    pattern: &str,
+) -> Option<std::path::PathBuf> {
     let mut buffer = [0u16; 1024];
     // The filter is a run of NUL-terminated pairs ending in a double NUL: label, pattern, label,
     // pattern, then an empty string twice. Getting the count wrong here is how the dialog ends up
@@ -248,9 +242,9 @@ pub fn pick_file(
     // 标签做成参数而不是常量，因为这个对话框现在服务两类互不相干的文件：`.jar` 是插件文件，
     // `.btreplay` / `.btisland` 是录像。写死其中一个，等于在让用户挑错东西。
     let filter_text: Vec<u16> = format!(
-        "{label} (*.{ext})\0*.{ext}\0所有文件 (*.*)\0*.*\0\0",
+        "{label} ({pattern})\0{pattern}\0所有文件 (*.*)\0*.*\0\0",
         label = label,
-        ext = extension
+        pattern = pattern
     )
     .encode_utf16()
     .collect();
@@ -316,4 +310,29 @@ pub fn run_elevated(path: &std::path::Path) -> bool {
     // ShellExecuteW returns a value > 32 on success; anything below is an error code.
     // ShellExecuteW 成功时返回值大于 32，小于等于 32 都是错误码。
     result.0 as usize > 32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explorer_select_keeps_the_switch_outside_the_quotes() {
+        let file = Path::new(
+            r"C:\Users\Example User\AppData\Local\Xelun\plugin\bridgetap-replays\data\islands/defaults/Fall Island.btisland",
+        );
+        assert_eq!(
+            explorer_argument(file).unwrap(),
+            r#"/select,"C:\Users\Example User\AppData\Local\Xelun\plugin\bridgetap-replays\data\islands\defaults\Fall Island.btisland""#
+        );
+    }
+
+    #[test]
+    fn explorer_directory_argument_is_quoted_as_a_whole_path() {
+        let folder = std::env::temp_dir();
+        assert_eq!(
+            explorer_argument(&folder).unwrap(),
+            format!("\"{}\"", folder.to_string_lossy())
+        );
+    }
 }

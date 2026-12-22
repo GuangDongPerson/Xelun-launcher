@@ -13,9 +13,8 @@
 //! `source`、`paths`。这里少一个，表现是设置页空白，而不是报错。
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde_json::{json, Map, Value};
 
@@ -31,6 +30,14 @@ pub struct App {
     pub local: PathBuf,
     pub settings: Value,
     pub theme: String,
+    /// Base light/dark surface used by the custom-image theme. Kept separately from `theme` so
+    /// switching through a built-in palette does not discard the user's custom-image choices.
+    /// 自定义图片主题使用的浅色/深色基础面。与 `theme` 分开保存，切到内置调色板时不会丢掉用户已选的
+    /// 自定义图片设置。
+    pub theme_custom_base: String,
+    /// File name (not a path) of the imported background under `theme-backgrounds/`.
+    /// `theme-backgrounds/` 下已导入背景图件的文件名（不是完整路径）。
+    pub theme_background: String,
     pub language: String,
     pub mod_path: Option<PathBuf>,
     /// Which `presence.*` line the Discord card is currently showing. Kept so a language change can
@@ -163,6 +170,8 @@ impl App {
             local: local.clone(),
             settings: Value::Object(Map::new()),
             theme: "auto".into(),
+            theme_custom_base: "auto".into(),
+            theme_background: String::new(),
             language: "auto".into(),
             mod_path: None,
             presence_key: "idle".into(),
@@ -176,10 +185,14 @@ impl App {
         let _ = fs::create_dir_all(&logs);
         adopt_launcher_log(&app.user_data, &logs);
         adopt_runtime_logs(&app.user_data, &app.local, &logs);
+        adopt_unified_mod_config(&app.local);
         app.settings = read_app_settings(&app.user_data);
-        app.theme = read_theme(&app.user_data);
+        let theme = read_theme(&app.user_data);
+        app.theme = theme.mode;
+        app.theme_custom_base = theme.custom_base;
+        app.theme_background = theme.background;
         app.language = app.settings["appLanguage"].as_str().unwrap_or("auto").to_string();
-        app.mod_path = learn_mod_path(&app.local);
+        app.mod_path = Some(unified_mod_path(&app.local));
         app
     }
 
@@ -188,42 +201,18 @@ impl App {
         self.user_data.join("settings.json")
     }
 
-    /// Where the client keeps its properties file.
+    /// The one BridgeTap properties file shared by Badlion and Lunar.
     ///
-    /// <p>The path is learned from the agent log, and **re-learned whenever that log moves**. Learning
-    /// once per session is what made the launcher write to the wrong file: the launcher starts a
-    /// couple of seconds before the client, so the newest line it can see belongs to the *previous*
-    /// client — a vanilla session leaves `…\.minecraft\config\bridgetap.properties` behind, the next
-    /// Lunar session reads `…\Lunar Client\config\bridgetap.properties`, and a path cached at start-up
-    /// keeps pointing at the file nobody is reading. The stat is cheap (0.02 ms); reading 96 KB on
-    /// every write is not, so the cache is keyed on the log's size and mtime.
+    /// <p>Both clients receive the same absolute path from their injected agent. The launcher no
+    /// longer learns a per-client working-directory path from logs, which was what split one
+    /// logical configuration into several files.
     ///
-    /// <p>When the log has nothing usable, the *newest existing* candidate wins — not the first one in
-    /// a fixed list. Inventing a path that does not exist is how a drag ended up creating
-    /// `…\.minecraft\config\bridgetap.properties` on a machine that only ever runs Lunar.
+    /// 两个客户端共用的一份 BridgeTap properties 文件。
     ///
-    /// 客户端 properties 文件的位置。
-    ///
-    /// <p>路径从 agent 日志学，而且**日志一变就重新学**。一个会话只学一次，正是启动器写错文件的原因：
-    /// 启动器比客户端早两秒起来，它能看到的最新一行属于**上一次**客户端——原版会话留下
-    /// `…\.minecraft\config\bridgetap.properties`，下一次 Lunar 会话读的是
-    /// `…\Lunar Client\config\bridgetap.properties`，而启动时缓存下来的路径会一直指着那个没人读的文件。
-    /// stat 很便宜（0.02ms），每次写入都读 96KB 不是，所以缓存以日志的长度与 mtime 作为键。
-    ///
-    /// <p>日志里没有可用行时，取**存在的最新**那个候选，而不是固定列表里的第一个。凭空造一个不存在的
-    /// 路径，就是一台只跑 Lunar 的机器上凭空长出 `…\.minecraft\config\bridgetap.properties` 的原因。
+    /// <p>注入后的 agent 在两个客户端里都读取同一个绝对路径。启动器不再从日志学习各客户端工作
+    /// 目录下的路径，那正是同一套配置被拆成多份的原因。
     pub fn mod_file(&self) -> Option<PathBuf> {
-        if let Some(path) = learn_mod_path(&self.local) {
-            return Some(path);
-        }
-        known_mod_paths()
-            .into_iter()
-            .filter(|path| path.exists())
-            .max_by_key(|path| {
-                fs::metadata(path)
-                    .and_then(|meta| meta.modified())
-                    .ok()
-            })
+        Some(unified_mod_path(&self.local))
     }
 
     /// `%LOCALAPPDATA%\Xelun\logs` — shared runtime logs that do not belong to one plugin.
@@ -327,6 +316,11 @@ fn adopt_log_file(old: &Path, new: &Path) {
 
 /* ── App settings ────────────────────────────────────────── */
 
+/// Version of the bundled User Agreement and Privacy Policy. Increment this when users must
+/// affirmatively review the changed documents again.
+/// 随包用户协议与隐私政策的法律文档版本。需要用户重新主动确认时递增。
+pub const LEGAL_DOCUMENT_VERSION: u64 = 2;
+
 pub fn default_app_settings() -> Value {
     json!({
         "logLines": 800,
@@ -351,19 +345,34 @@ pub fn default_app_settings() -> Value {
         "mcpEnabled": false,
         "mcpAddress": "127.0.0.1",
         "mcpPort": 39273,
+        // Replay publishing belongs to the launcher because it chooses the network route for a
+        // plugin-owned replay file. `auto` tries the overseas endpoint first, then domestic.
+        "replayUploadMode": "auto",
         // What the close button does: `tray` hides the window and keeps the process alive, `quit`
         // ends it. Quitting is the default because closing the main window should behave like
         // closing the application unless the user explicitly chooses the tray alternative.
         // 关闭按钮做什么：`tray` 藏起窗口、进程继续；`quit` 结束进程。默认直接退出，
         // 只有用户明确选择时才改为最小化到托盘。
         "closeAction": DEFAULT_CLOSE_ACTION,
+        // Remember only whether the main window was maximized. Position and a custom restored size
+        // are deliberately not stored: a normal window always opens at the centred default size,
+        // while a maximized window opens maximized.
+        // 只记忆主窗口退出时是否最大化。位置和普通窗口的自定义尺寸故意不保存：普通窗口始终以
+        // 默认尺寸居中打开，最大化窗口则以上次的最大化状态打开。
+        "windowMaximized": false,
         // Written by the first-run tour when it ends (including "skip"). Absent from an existing
         // file means the user has been running the launcher since before the tour existed — see
         // `read_app_settings`.
         // 首次引导结束时写入（"跳过"也算）。已有文件里没有这一项，说明用户在这个引导存在之前就
         // 已经在用启动器了——见 `read_app_settings`。
         "onboardingDone": false,
-        "schema": 4
+        // Legal documents are versioned rather than represented by one boolean: a future material
+        // update can require confirmation again while a normal upgrade keeps an existing acceptance.
+        // 法律文档按版本记录而不是只存一个布尔值：未来发生重大更新时可以要求重新确认，普通升级则保留
+        // 用户已经作出的同意。
+        "legalDocumentVersion": LEGAL_DOCUMENT_VERSION,
+        "legalAcceptedVersion": 0,
+        "schema": 5
     })
 }
 
@@ -391,6 +400,20 @@ pub fn read_app_settings(user_data: &Path) -> Value {
     if !declared && file.exists() {
         merged["onboardingDone"] = json!(true);
     }
+    // Both legal fields are owned by this build, not by a hand-edited file: the required version
+    // comes from the shipped documents and an acceptance can never run ahead of that version.
+    // 两个法律文档字段由当前构建掌控而不是交给手改文件：要求版本来自随包文档，已接受版本也不能超过它。
+    merged["legalDocumentVersion"] = json!(LEGAL_DOCUMENT_VERSION);
+    let accepted = merged["legalAcceptedVersion"]
+        .as_u64()
+        .or_else(|| {
+            merged["legalAcceptedVersion"]
+                .as_str()
+                .and_then(|value| value.parse().ok())
+        })
+        .unwrap_or(0)
+        .min(LEGAL_DOCUMENT_VERSION);
+    merged["legalAcceptedVersion"] = json!(accepted);
     merged
 }
 
@@ -411,7 +434,7 @@ pub fn write_app_settings(app: &mut App, patch: &Value) -> Value {
     let log_lines = next["logLines"].as_f64().unwrap_or(800.0).round().clamp(100.0, 5000.0);
     next["logLines"] = json!(log_lines as i64);
 
-    for key in ["autoInject", "autoUpdateCheck", "useMirrorCheck", "launchOnStartup", "discordPresence", "showLogTab", "mcpEnabled"] {
+    for key in ["autoInject", "autoUpdateCheck", "useMirrorCheck", "launchOnStartup", "discordPresence", "showLogTab", "mcpEnabled", "windowMaximized"] {
         let on = next[key].as_bool().unwrap_or(false) || next[key].as_str() == Some("true");
         let fallback = default_app_settings()[key].as_bool().unwrap_or(false);
         next[key] = json!(if next[key].is_null() { fallback } else { on });
@@ -433,6 +456,13 @@ pub fn write_app_settings(app: &mut App, patch: &Value) -> Value {
     let mcp_port = next["mcpPort"].as_f64().unwrap_or(39273.0).round().clamp(1.0, 65535.0);
     next["mcpPort"] = json!(mcp_port as u16);
 
+    let replay_upload_mode = match next["replayUploadMode"].as_str().unwrap_or("auto") {
+        "overseas" => "overseas",
+        "domestic" => "domestic",
+        _ => "auto",
+    };
+    next["replayUploadMode"] = json!(replay_upload_mode);
+
     let known = i18n_codes();
     let language = next["appLanguage"].as_str().unwrap_or("auto").to_string();
     if language != "auto" && !known.iter().any(|code| code == &language) {
@@ -444,7 +474,14 @@ pub fn write_app_settings(app: &mut App, patch: &Value) -> Value {
     // 只有两个合法值，别的都不算。直接写进文件里的错字否则会以第三种情况抵达关闭处理，而"关闭做了
     // 谁也没写过的事"是三种结果里最糟的。
     next["closeAction"] = json!(normalise_close_action(next["closeAction"].as_str()));
-    next["schema"] = json!(4);
+    next["legalDocumentVersion"] = json!(LEGAL_DOCUMENT_VERSION);
+    let accepted = next["legalAcceptedVersion"]
+        .as_u64()
+        .or_else(|| next["legalAcceptedVersion"].as_str().and_then(|value| value.parse().ok()))
+        .unwrap_or(0)
+        .min(LEGAL_DOCUMENT_VERSION);
+    next["legalAcceptedVersion"] = json!(accepted);
+    next["schema"] = json!(5);
 
     app.settings = next.clone();
     app.language = next["appLanguage"].as_str().unwrap_or("auto").to_string();
@@ -465,43 +502,270 @@ fn normalise_close_action(raw: Option<&str>) -> &'static str {
     }
 }
 
-fn read_theme(user_data: &Path) -> String {
-    fs::read_to_string(user_data.join("theme.json"))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value["mode"].as_str().map(|m| m.to_string()))
-        .filter(|mode| matches!(mode.as_str(), "auto" | "light" | "dark"))
-        .unwrap_or_else(|| "auto".into())
+/// The original Auto/Light/Dark modes keep their exact values; the palette names are additive.
+/// 原有自动/浅色/深色模式保留原值；这里新增的是后续调色板名称。
+const THEME_MODES: [&str; 10] = [
+    "auto",
+    "light",
+    "dark",
+    "mist",
+    "tide",
+    "ember",
+    "neon",
+    "terminal",
+    "aurora",
+    "custom",
+];
+
+const MAX_BACKGROUND_BYTES: u64 = 32 * 1024 * 1024;
+
+struct ThemeConfig {
+    mode: String,
+    custom_base: String,
+    background: String,
 }
 
-pub fn write_theme(app: &App, mode: &str) -> Value {
-    let mode = match mode {
-        "light" => "light",
-        "dark" => "dark",
+fn normalise_theme_mode(raw: Option<&str>) -> &'static str {
+    raw.and_then(|mode| THEME_MODES.iter().find(|known| **known == mode).copied())
+        .unwrap_or("auto")
+}
+
+fn normalise_custom_base(raw: Option<&str>) -> &'static str {
+    match raw {
+        Some("light") => "light",
+        Some("dark") => "dark",
         _ => "auto",
+    }
+}
+
+fn valid_background_name(name: &str) -> bool {
+    let Some(stem) = name.strip_prefix("background-") else {
+        return false;
     };
-    let _ = fs::create_dir_all(&app.user_data);
-    let _ = fs::write(
+    let Some((stamp, extension)) = stem.split_once('.') else {
+        return false;
+    };
+    !stamp.is_empty()
+        && stamp.bytes().all(|byte| byte.is_ascii_digit())
+        && matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "bmp")
+}
+
+fn read_theme(user_data: &Path) -> ThemeConfig {
+    let value = fs::read_to_string(user_data.join("theme.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .unwrap_or_else(|| json!({}));
+    let mode = normalise_theme_mode(value["mode"].as_str()).to_string();
+    let custom_base = normalise_custom_base(value["customBase"].as_str()).to_string();
+    let background = value["background"]
+        .as_str()
+        .filter(|name| {
+            valid_background_name(name) && user_data.join("theme-backgrounds").join(name).is_file()
+        })
+        .unwrap_or("")
+        .to_string();
+    ThemeConfig {
+        mode,
+        custom_base,
+        background,
+    }
+}
+
+fn save_theme(app: &App) -> std::io::Result<()> {
+    fs::create_dir_all(&app.user_data)?;
+    let payload = json!({
+        "schema": 2,
+        "mode": app.theme,
+        "customBase": app.theme_custom_base,
+        "background": app.theme_background,
+    });
+    fs::write(
         app.user_data.join("theme.json"),
-        serde_json::to_string(&json!({ "mode": mode })).unwrap_or_default(),
-    );
-    json!({ "mode": mode, "resolved": resolved_theme(mode) })
+        serde_json::to_string_pretty(&payload).unwrap_or_default(),
+    )
+}
+
+fn resolved_tone(mode: &str, custom_base: &str) -> &'static str {
+    match normalise_theme_mode(Some(mode)) {
+        // These palettes have their own fixed light/dark construction rather than following Windows.
+        // 这些调色板有自己的固定明暗构造，不跟随 Windows。
+        "light" | "mist" | "tide" => "light",
+        "dark" | "ember" | "neon" | "terminal" | "aurora" => "dark",
+        "custom" => match normalise_custom_base(Some(custom_base)) {
+            "light" => "light",
+            "dark" => "dark",
+            _ => system_prefers_dark_tone(),
+        },
+        _ => system_prefers_dark_tone(),
+    }
+}
+
+/// The selected palette plus the custom-image base, as the renderer and startup window need it.
+/// 供渲染层与启动窗口使用：当前调色板连同自定义图片主题的基础明暗。
+pub fn theme_payload(app: &App) -> Value {
+    json!({
+        "mode": app.theme,
+        "resolved": resolved_tone(&app.theme, &app.theme_custom_base),
+        "customBase": app.theme_custom_base,
+        "background": app.theme_background,
+    })
+}
+
+pub fn set_theme(app: &mut App, mode: &str) -> Value {
+    app.theme = normalise_theme_mode(Some(mode)).to_string();
+    let _ = save_theme(app);
+    theme_payload(app)
+}
+
+pub fn set_theme_custom_base(app: &mut App, base: &str) -> Value {
+    app.theme_custom_base = normalise_custom_base(Some(base)).to_string();
+    let _ = save_theme(app);
+    theme_payload(app)
+}
+
+fn image_extension(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("png"),
+        "jpg" => Some("jpg"),
+        "jpeg" => Some("jpeg"),
+        "webp" => Some("webp"),
+        "bmp" => Some("bmp"),
+        _ => None,
+    }
+}
+
+fn image_signature_matches(extension: &str, signature: &[u8]) -> bool {
+    match extension {
+        "png" => signature.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "jpg" | "jpeg" => signature.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "webp" => {
+            signature.len() >= 12
+                && &signature[..4] == b"RIFF"
+                && &signature[8..12] == b"WEBP"
+        }
+        "bmp" => signature.starts_with(b"BM"),
+        _ => false,
+    }
+}
+
+/// Import an image into launcher-owned storage. Copying instead of remembering the source path
+/// keeps the theme working after the original file is moved, renamed or deleted.
+///
+/// 把图片导入启动器自己的存储。复制而不是记住源路径，原文件之后被移动、改名或删除时主题仍然可用。
+pub fn set_theme_background(app: &mut App, source: &Path) -> Result<Value, String> {
+    let extension = image_extension(source).ok_or_else(|| "unsupported-image".to_string())?;
+    let metadata = fs::metadata(source).map_err(|_| "image-unreadable".to_string())?;
+    if !metadata.is_file() {
+        return Err("image-unreadable".into());
+    }
+    if metadata.len() == 0 {
+        return Err("image-empty".into());
+    }
+    if metadata.len() > MAX_BACKGROUND_BYTES {
+        return Err("image-too-large".into());
+    }
+    let mut signature = [0u8; 12];
+    let read = fs::File::open(source)
+        .and_then(|mut file| file.read(&mut signature))
+        .map_err(|_| "image-unreadable".to_string())?;
+    if !image_signature_matches(extension, &signature[..read]) {
+        return Err("image-invalid".into());
+    }
+
+    let folder = app.user_data.join("theme-backgrounds");
+    fs::create_dir_all(&folder).map_err(|_| "image-save-failed".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let filename = format!("background-{stamp}.{extension}");
+    let target = folder.join(&filename);
+    fs::copy(source, &target).map_err(|_| "image-save-failed".to_string())?;
+
+    let previous = app.theme_background.clone();
+    app.theme_background = filename;
+    if save_theme(app).is_err() {
+        app.theme_background = previous;
+        let _ = fs::remove_file(target);
+        return Err("image-save-failed".into());
+    }
+    if !previous.is_empty() && previous != app.theme_background && valid_background_name(&previous) {
+        let _ = fs::remove_file(folder.join(previous));
+    }
+    Ok(theme_payload(app))
+}
+
+pub fn clear_theme_background(app: &mut App) -> Value {
+    let previous = std::mem::take(&mut app.theme_background);
+    if save_theme(app).is_err() {
+        app.theme_background = previous;
+    } else if valid_background_name(&previous) {
+        let _ = fs::remove_file(app.user_data.join("theme-backgrounds").join(previous));
+    }
+    theme_payload(app)
+}
+
+pub fn theme_background_path(app: &App) -> Option<PathBuf> {
+    valid_background_name(&app.theme_background)
+        .then(|| app.user_data.join("theme-backgrounds").join(&app.theme_background))
+}
+
+pub fn theme_background_mime(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("") {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Colour of the native window before the document paints. Palettes use their own canvas so the
+/// WebView2 startup gap matches the theme instead of flashing a different light or dark rectangle.
+///
+/// 文档绘制前原生窗口的底色。各调色板使用自己的画布色，使 WebView2 启动空隙与主题一致，不会闪成
+/// 另一块浅色或深色矩形。
+pub fn theme_canvas_rgb(mode: &str, custom_base: &str) -> (u8, u8, u8) {
+    match normalise_theme_mode(Some(mode)) {
+        "mist" => (238, 242, 237),
+        "tide" => (236, 241, 245),
+        "ember" => (29, 25, 22),
+        "neon" => (13, 11, 24),
+        "terminal" => (12, 18, 16),
+        "aurora" => (11, 18, 32),
+        "light" => (244, 244, 244),
+        "dark" => (10, 10, 10),
+        "auto" => {
+            if resolved_theme("auto") == "dark" {
+                (10, 10, 10)
+            } else {
+                (244, 244, 244)
+            }
+        }
+        "custom" => match normalise_custom_base(Some(custom_base)) {
+            "light" => (244, 244, 244),
+            "dark" => (10, 10, 10),
+            _ if system_prefers_dark() => (10, 10, 10),
+            _ => (244, 244, 244),
+        },
+        _ if system_prefers_dark() => (10, 10, 10),
+        _ => (244, 244, 244),
+    }
 }
 
 /// Electron asked Windows for this; here it is the registry's `AppsUseLightTheme`, falling back to
 /// light when the key is missing — the same default Chromium uses.
 /// Electron 是问 Windows 的；这里读注册表的 `AppsUseLightTheme`，读不到时回退浅色——与 Chromium 的默认一致。
 pub fn resolved_theme(mode: &str) -> &'static str {
-    match mode {
-        "light" => "light",
-        "dark" => "dark",
-        _ => {
-            if system_prefers_dark() {
-                "dark"
-            } else {
-                "light"
-            }
-        }
+    resolved_tone(mode, "auto")
+}
+
+fn system_prefers_dark_tone() -> &'static str {
+    if system_prefers_dark() {
+        "dark"
+    } else {
+        "light"
     }
 }
 
@@ -526,108 +790,88 @@ fn system_prefers_dark() -> bool {
 
 /* ── The client's properties file ────────────────────────── */
 
+/// `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties`.
+///
+/// <p>This is the single absolute path read by BridgeTap in both Badlion and Lunar and written by
+/// the launcher's plugin page. It is deliberately outside both clients' working directories.
+pub fn unified_mod_path(local: &Path) -> PathBuf {
+    local
+        .join("runtime")
+        .join("config")
+        .join("bridgetap.properties")
+}
+
+/// The unified path for callers that do not own an [`App`] instance.
+pub fn default_mod_path() -> PathBuf {
+    unified_mod_path(&env_dir("LOCALAPPDATA").join("Xelun"))
+}
+
+/// Legacy per-client locations that may still hold a pre-unification configuration.
 pub fn known_mod_paths() -> Vec<PathBuf> {
     let appdata = env_dir("APPDATA");
     let local = env_dir("LOCALAPPDATA");
+    let profile = env_dir("USERPROFILE");
     vec![
+        default_mod_path(),
         appdata.join(".minecraft").join("config").join("bridgetap.properties"),
         local.join("Programs").join("Lunar Client").join("config").join("bridgetap.properties"),
+        appdata
+            .join(".lunarclient")
+            .join("offline")
+            .join("multiver")
+            .join("config")
+            .join("bridgetap.properties"),
         appdata.join(".lunarclient").join("settings").join("bridgetap.properties"),
+        profile
+            .join(".lunarclient")
+            .join("offline")
+            .join("multiver")
+            .join("config")
+            .join("bridgetap.properties"),
     ]
 }
 
-/// Pull the config path out of the agent log.
+/// Copies the newest legacy configuration into the unified path once, when the unified file does
+/// not exist yet.
 ///
-/// The agent prints where it loaded its config from; that is the only trustworthy answer, because
-/// the client may be Lunar, Badlion or vanilla and each keeps the file somewhere else. Only the tail
-/// is read — the log grows without bound and this runs at start-up.
-///
-/// 从 agent 日志里把配置路径捞出来。
-///
-/// agent 会打印它从哪儿加载了配置；那是唯一可信的答案，因为客户端可能是 Lunar、Badlion 或原版，
-/// 各自把文件放在不同地方。只读末尾——日志会无限增长，而这段在启动时跑。
-fn learn_mod_path(local: &Path) -> Option<PathBuf> {
-    let log = local.join("agent.log");
-    let meta = fs::metadata(&log).ok()?;
-    let length = meta.len();
-    let stamp = (
-        length,
-        meta.modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|age| age.as_millis() as u64)
-            .unwrap_or(0),
-    );
-
-    // One stat per call, one 96 KB read per log change. A drag writes every ~120 ms, and re-parsing
-    // the window on every one of those writes would cost more than the write itself.
-    // 每次调用一次 stat，日志变化时才读一次 96KB。拖动时大约每 120ms 写一次，每次都重解析那个窗口
-    // 比写入本身还贵。
-    {
-        let cache = MOD_LOG_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((cached_stamp, cached_path)) = cache.as_ref() {
-            if *cached_stamp == stamp {
-                return cached_path.clone();
-            }
-        }
-    }
-
-    let mut file = fs::File::open(&log).ok()?;
-    let start = length.saturating_sub(96 * 1024);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut text = String::new();
-    let _ = file.read_to_string(&mut text);
-
-    let mut found = None;
-    for line in text.lines() {
-        // Only the agent's own lines. Everything else here belongs to plugins — `[autoswitch] agent
-        // start; ...  config=.../autoswitch/config.properties` is a `.properties` path the old filter
-        // happily returned, which is a second way to end up writing the wrong file.
-        // 只要 agent 自己的行。日志里其余内容都来自插件——`[autoswitch] agent start; … config=…/autoswitch/
-        // config.properties` 就是老过滤器会老老实实返回的 `.properties` 路径，这是写错文件的第二种方式。
-        // The prefix is the plugin id, and the agent now writes it lower-cased. Compared without
-        // case so a line left in the log by an older build still teaches the path.
-        // 前缀就是插件 id，agent 现在写小写。比较时不区分大小写，于是旧构建留在日志里的行也还能教会路径。
-        if !line.to_ascii_lowercase().contains("[bridgetap]") || !line.contains("config") {
-            continue;
-        }
-        if let Some(path) = extract_windows_path(line) {
-            // Keep the *last* match: it is the newest session inside the window.
-            // 取**最后**一条：那是窗口里最新的会话。
-            found = Some(PathBuf::from(path));
-        }
-    }
-
-    let mut cache = MOD_LOG_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    *cache = Some((stamp, found.clone()));
-    found
+/// <p>An existing unified file always wins. This is a one-way adoption of pre-unification data,
+/// not a merge: choosing the most recently modified legacy file avoids resurrecting an old client
+/// copy over settings the user has already changed in the shared file.
+fn adopt_unified_mod_config(local: &Path) {
+    adopt_unified_mod_config_from(local, known_mod_paths());
 }
 
-/// Last log stamp and the path learned from it.
-/// 上一次日志的标记，以及从它学到的路径。
-static MOD_LOG_CACHE: Mutex<Option<((u64, u64), Option<PathBuf>)>> = Mutex::new(None);
-
-/// `C:\…\x.properties` out of an arbitrary log line, quotes or not.
-fn extract_windows_path(line: &str) -> Option<String> {
-    let bytes = line.as_bytes();
-    for start in 0..bytes.len() {
-        let is_drive = bytes[start].is_ascii_alphabetic()
-            && start + 2 < bytes.len()
-            && bytes[start + 1] == b':'
-            && (bytes[start + 2] == b'\\' || bytes[start + 2] == b'/');
-        if !is_drive {
-            continue;
-        }
-        let rest = &line[start..];
-        let end = rest
-            .find(|c: char| c == '"' || c == '\'' || c == '\n' || c == '\r' || c == ',' || c == ')')
-            .unwrap_or(rest.len());
-        let candidate = rest[..end].trim().replace('/', "\\");
-        if candidate.to_ascii_lowercase().ends_with(".properties") {
-            return Some(candidate);
+fn adopt_unified_mod_config_from<I>(local: &Path, candidates: I)
+where
+    I: IntoIterator<Item = PathBuf>,
+{
+    let target = unified_mod_path(local);
+    if target.exists() {
+        return;
+    }
+    let Some(source) = candidates
+        .into_iter()
+        .filter(|path| path != &target && path.is_file())
+        .max_by_key(|path| {
+            fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+    else {
+        return;
+    };
+    let Ok(bytes) = fs::read(&source) else {
+        return;
+    };
+    if let Some(parent) = target.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let temp = target.with_extension("properties.unify.tmp");
+    if fs::write(&temp, bytes).is_ok() {
+        if fs::rename(&temp, &target).is_err() {
+            let _ = fs::remove_file(&temp);
         }
     }
-    None
 }
 
 /// `key=value` per line; `#` and `!` start a comment. Values keep their raw text — the agent parses
@@ -707,7 +951,8 @@ pub fn default_of(field: &Value) -> String {
 
 pub fn read_mod(app: &App) -> Value {
     let path = app.mod_file();
-    let paths: Vec<String> = known_mod_paths()
+    let paths: Vec<String> = path
+        .as_ref()
         .into_iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
@@ -742,7 +987,7 @@ pub fn read_mod(app: &App) -> Value {
         "values": Value::Object(values),
         "path": path_text,
         "exists": exists,
-        "source": if app.mod_path.is_some() { "log" } else { "probe" },
+        "source": "unified",
         "paths": paths,
         "reason": if exists { Value::Null } else { json!("missing") }
     })
@@ -1022,12 +1267,19 @@ pub fn i18n_pack(code: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{default_app_settings, normalise_close_action};
+    use super::{
+        adopt_unified_mod_config_from, clear_theme_background, default_app_settings,
+        normalise_close_action, normalise_theme_mode, read_app_settings, read_theme, resolved_tone,
+        set_theme, set_theme_background, unified_mod_path, valid_background_name,
+        write_app_settings, App,
+    };
     use serde_json::json;
+    use std::fs;
 
     #[test]
     fn closing_quits_by_default() {
         assert_eq!(default_app_settings()["closeAction"], json!("quit"));
+        assert_eq!(default_app_settings()["windowMaximized"], json!(false));
         assert_eq!(normalise_close_action(None), "quit");
         assert_eq!(normalise_close_action(Some("invalid")), "quit");
     }
@@ -1035,5 +1287,180 @@ mod tests {
     #[test]
     fn explicit_tray_choice_is_preserved() {
         assert_eq!(normalise_close_action(Some("tray")), "tray");
+    }
+
+    #[test]
+    fn legal_acceptance_is_versioned_and_bounded() {
+        let defaults = default_app_settings();
+        assert_eq!(defaults["legalAcceptedVersion"], json!(0));
+        assert!(defaults["legalDocumentVersion"].as_u64().unwrap() >= 1);
+
+        let root = std::env::temp_dir().join(format!(
+            "xelun-legal-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut app = App {
+            version: "test".into(),
+            exe_dir: root.clone(),
+            user_data: root.join("roaming"),
+            local: root.join("local"),
+            settings: default_app_settings(),
+            theme: "auto".into(),
+            theme_custom_base: "auto".into(),
+            theme_background: String::new(),
+            language: "auto".into(),
+            mod_path: None,
+            presence_key: "idle".into(),
+            migrated: None,
+        };
+        let saved = write_app_settings(
+            &mut app,
+            &json!({
+                "legalAcceptedVersion": 999,
+                "legalDocumentVersion": 999,
+                "windowMaximized": true
+            }),
+        );
+        assert_eq!(saved["legalAcceptedVersion"], saved["legalDocumentVersion"]);
+        assert_eq!(saved["legalDocumentVersion"], json!(super::LEGAL_DOCUMENT_VERSION));
+        assert_eq!(saved["windowMaximized"], json!(true));
+        assert_eq!(read_app_settings(&app.user_data)["windowMaximized"], json!(true));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extended_palettes_keep_their_expected_tone() {
+        assert_eq!(resolved_tone("mist", "auto"), "light");
+        assert_eq!(resolved_tone("tide", "auto"), "light");
+        assert_eq!(resolved_tone("ember", "auto"), "dark");
+        assert_eq!(resolved_tone("neon", "auto"), "dark");
+        assert_eq!(resolved_tone("custom", "light"), "light");
+        assert_eq!(resolved_tone("custom", "dark"), "dark");
+        assert_eq!(normalise_theme_mode(Some("not-a-theme")), "auto");
+        assert_eq!(normalise_theme_mode(Some("aurora")), "aurora");
+    }
+
+    #[test]
+    fn background_names_cannot_escape_the_theme_folder() {
+        assert!(valid_background_name("background-123.png"));
+        assert!(valid_background_name("background-9.webp"));
+        assert!(!valid_background_name("../background-1.png"));
+        assert!(!valid_background_name("background-1.exe"));
+        assert!(!valid_background_name("background-.jpg"));
+    }
+
+    #[test]
+    fn imported_background_is_copied_persisted_and_cleared() {
+        let root = std::env::temp_dir().join(format!(
+            "xelun-theme-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let fake = root.join("fake.png");
+        fs::write(&fake, [0u8; 12]).unwrap();
+        let source = root.join("chosen.PNG");
+        fs::write(
+            &source,
+            [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0],
+        )
+        .unwrap();
+        let mut app = App {
+            version: "test".into(),
+            exe_dir: root.clone(),
+            user_data: root.join("roaming"),
+            local: root.join("local"),
+            settings: default_app_settings(),
+            theme: "auto".into(),
+            theme_custom_base: "auto".into(),
+            theme_background: String::new(),
+            language: "auto".into(),
+            mod_path: None,
+            presence_key: "idle".into(),
+            migrated: None,
+        };
+
+        assert_eq!(
+            set_theme_background(&mut app, &fake).unwrap_err(),
+            "image-invalid"
+        );
+        let chosen = set_theme_background(&mut app, &source).unwrap();
+        let name = chosen["background"].as_str().unwrap().to_string();
+        let stored = app.user_data.join("theme-backgrounds").join(&name);
+        assert!(name.starts_with("background-") && name.ends_with(".png"));
+        assert!(stored.is_file());
+        fs::remove_file(&source).unwrap();
+        assert!(stored.is_file());
+        assert_eq!(read_theme(&app.user_data).background, name);
+
+        set_theme(&mut app, "custom");
+        let cleared = clear_theme_background(&mut app);
+        assert_eq!(cleared["background"], json!(""));
+        assert!(!stored.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn bridge_tap_config_is_one_shared_file_across_clients() {
+        let root = std::env::temp_dir().join(format!(
+            "xelun-unified-config-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let local = root.join("local").join("Xelun");
+        let legacy = root.join("legacy-lunar.properties");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(&legacy, "hudScale=1.25\nhudMaxRows=6\n").unwrap();
+
+        adopt_unified_mod_config_from(&local, [legacy.clone()]);
+        let shared = unified_mod_path(&local);
+        assert_eq!(
+            shared,
+            local
+                .join("runtime")
+                .join("config")
+                .join("bridgetap.properties")
+        );
+        assert_eq!(
+            fs::read_to_string(&shared).unwrap(),
+            "hudScale=1.25\nhudMaxRows=6\n"
+        );
+
+        // Once the shared file exists, stale client-specific copies must never replace it.
+        fs::write(&shared, "hudScale=1.8\nhudMaxRows=9\n").unwrap();
+        adopt_unified_mod_config_from(&local, [legacy]);
+        assert_eq!(
+            fs::read_to_string(&shared).unwrap(),
+            "hudScale=1.8\nhudMaxRows=9\n"
+        );
+
+        let app = App {
+            version: "test".into(),
+            exe_dir: root.clone(),
+            user_data: root.join("roaming"),
+            local,
+            settings: default_app_settings(),
+            theme: "auto".into(),
+            theme_custom_base: "auto".into(),
+            theme_background: String::new(),
+            language: "auto".into(),
+            mod_path: Some(shared.clone()),
+            presence_key: "idle".into(),
+            migrated: None,
+        };
+        assert_eq!(app.mod_file(), Some(shared));
+        let _ = fs::remove_dir_all(&root);
     }
 }

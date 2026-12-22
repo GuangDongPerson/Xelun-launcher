@@ -1,0 +1,100 @@
+/*
+ * Shared frosted-card surface.
+ *
+ * This is the same treatment used by the guide cards on the client-selection page: translucent
+ * glass-surface fill, 10px backdrop blur, a single inner rim and the quiet lift shadow. Hovering
+ * raises the fill one step to glass-surface-hover and adds a small outer halo; there is no bright
+ * border or heavy blur. The rule set is loaded last so plugin, store, replay, device, client and
+ * settings cards all share one visual definition.
+ *
+ * 共享磨砂卡片表面。
+ *
+ * 与客户端选择页引导卡相同：半透明 glass-surface 底、10px 背景模糊、单层内高光和克制投影。
+ * 悬停时底色提升到 glass-surface-hover，并叠加一圈很淡的外侧光晕；不使用亮描边或重模糊。
+ * 该覆盖层最后加载，使插件、商店、回放、上传设置菜单、设备、客户端和设置卡片共用同一套
+ * 视觉定义。
+ * 设置页的 .panel 与插件设置分区 .settings-section-card 不参与整体悬停高亮，避免盖过
+ * 内部 .srow/.prow 单项设置的悬停反馈；它们仍保留共享磨砂底色和边框。
+ */
+
+:is(
+  .guide__item,
+  .card,
+  .pcard,
+  .scard,
+  .about-card,
+  .media__card,
+  .settings-section-card,
+  .pdetail__section--panel,
+  .panel,
+  .media__upload-menu,
+  .account-menu,
+  .client-install-card,
+  .client-electron-row,
+  .server-panel,
+  .playtime
+) {
+  background: var(--glass-surface);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-inner-highlight), var(--glass-shadow);
+  transition:
+    background-color 240ms var(--ease-out),
+    border-color 220ms var(--ease-out),
+    box-shadow 260ms var(--ease-out),
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    outline-color 150ms ease,
+    opacity 220ms var(--ease-out);
+}
+
+@media (hover: hover) {
+  :is(
+    .guide__item,
+    .card,
+    .pcard,
+    .scard,
+    .about-card,
+    .media__card,
+    .pdetail__section--panel,
+    .media__upload-menu,
+    .client-install-card,
+    .client-electron-row,
+    .server-panel,
+    .playtime
+  ):hover {
+    background: var(--glass-surface-hover);
+    border-color: var(--glass-border-hover);
+    box-shadow: var(--glass-inner-highlight), var(--glass-shadow),
+      0 12px 28px -22px var(--btn-halo);
+  }
+}
+
+:is(.card.is-selected, .client-install-card.is-selected, .media__card[data-picked="1"]) {
+  background: var(--glass-surface-hover);
+  border-color: var(--glass-border-hover);
+  box-shadow: var(--glass-inner-highlight), inset 0 0 0 1px var(--glass-border-hover),
+    var(--glass-shadow);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    .guide__item,
+    .card,
+    .pcard,
+    .scard,
+    .about-card,
+    .media__card,
+    .settings-section-card,
+    .pdetail__section--panel,
+    .panel,
+    .media__upload-menu,
+    .account-menu,
+    .client-install-card,
+    .client-electron-row,
+    .server-panel,
+    .playtime
+  ) {
+    transition: none !important;
+  }
+}

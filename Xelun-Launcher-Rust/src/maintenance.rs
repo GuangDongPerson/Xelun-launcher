@@ -18,22 +18,129 @@
 //! 卸载：删掉启动器自己的东西，然后把"删自己所在目录"交给一条脱离的 shell 命令，在本进程退出后执行。
 //! 在 Windows 上从运行中的应用内部删它自己的目录会失败；Electron 版用的是同一个延迟三秒的办法。
 
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use regex::Regex;
 use serde_json::{json, Value};
 
-fn stamp() -> String {
-    // Local time without pulling in a date crate: the file name only needs to sort and be unique.
-    // 不引日期库的本地时间：文件名只要能排序、能唯一就够了。
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("{}", secs)
+const EXPORT_MANIFEST: &str = "export-manifest.json";
+
+struct RedactionRule {
+    pattern: Regex,
+    replacement: &'static str,
 }
 
-fn desktop() -> PathBuf {
+fn redaction_rules() -> &'static [RedactionRule] {
+    static RULES: OnceLock<Vec<RedactionRule>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        let rule = |pattern: &str, replacement: &'static str| RedactionRule {
+            pattern: Regex::new(pattern).expect("valid static redaction regex"),
+            replacement,
+        };
+        vec![
+            rule(
+                r#"(?i)((?:access|refresh)[_-]?token|authorization|password|secret|display[_-]?name|username|email|mojang[_-]?(?:uuid|user[_-]?id)|gamerTag)(\s*["']?\s*[:=]\s*["']?)([^"'\s,}\]]+)"#,
+                "${1}${2}[REDACTED]",
+            ),
+            rule(
+                r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b",
+                "[REDACTED_JWT]",
+            ),
+            rule(
+                r"(?m)(account\s+)[0-9a-fA-F]{32}(\s+)\S+(\s+)[0-9a-fA-F]{32}",
+                "${1}[REDACTED_ACCOUNT_ID]${2}[REDACTED_USERNAME]${4}[REDACTED_PROFILE_ID]",
+            ),
+            rule(
+                r#"(?i)([A-Za-z]:\\Users\\)([^\\\s"'<>]+)"#,
+                "${1}[REDACTED_USER]",
+            ),
+            rule(
+                r#"(?i)(\\\\[^\\\s]+\\Users\\)([^\\\s"'<>]+)"#,
+                "${1}[REDACTED_USER]",
+            ),
+            rule(
+                r"(?i)(Bearer\s+)([A-Za-z0-9._~+/=-]{12,})",
+                "${1}[REDACTED_TOKEN]",
+            ),
+            rule(
+                r"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}",
+                "[REDACTED_EMAIL]",
+            ),
+            rule(
+                r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+                "[REDACTED_UUID]",
+            ),
+            rule(
+                r"(?i)(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}",
+                "[REDACTED_IP]",
+            ),
+            rule(
+                r"(?i)(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?",
+                "[REDACTED_IP]",
+            ),
+            rule(
+                r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b",
+                "[REDACTED_IP]",
+            ),
+        ]
+    })
+}
+
+fn sanitize_log_text(input: &str) -> String {
+    let mut text = input.to_string();
+    for rule in redaction_rules() {
+        if rule.pattern.is_match(&text) {
+            text = rule.pattern.replace_all(&text, rule.replacement).into_owned();
+        }
+    }
+    text
+}
+
+fn copy_sanitized<R: BufRead, W: Write>(mut input: R, output: &mut W) -> std::io::Result<()> {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if input.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        let text = String::from_utf8_lossy(&line);
+        output.write_all(sanitize_log_text(&text).as_bytes())?;
+    }
+    Ok(())
+}
+
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+fn stamp() -> String {
+    format!("{}", now_millis())
+}
+
+fn unique_target(dir: &Path) -> PathBuf {
+    let base = format!("Xelun-Logs-{}", stamp());
+    for index in 0..1000u16 {
+        let name = if index == 0 {
+            format!("{base}.zip")
+        } else {
+            format!("{base}-{index}.zip")
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("Xelun-Logs-{}-{}.zip", stamp(), std::process::id()))
+}
+
+fn fallback_desktop() -> PathBuf {
     let profile = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
     let desktop = profile.join("Desktop");
     if desktop.exists() {
@@ -43,21 +150,55 @@ fn desktop() -> PathBuf {
     }
 }
 
-/// Collect the files of `dir` into `(name-in-archive, path)` pairs, skipping archives.
-/// 把 `dir` 里的文件收成 `(包内名, 路径)` 对，跳过压缩包。
+#[cfg(windows)]
+fn desktop() -> PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+    if let Ok(raw) = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Desktop, KNOWN_FOLDER_FLAG(0), None)
+    } {
+        let path = unsafe { raw.to_string() }.ok().map(PathBuf::from);
+        unsafe {
+            CoTaskMemFree(Some(raw.0 as *const _));
+        }
+        if let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) {
+            return path;
+        }
+    }
+    fallback_desktop()
+}
+
+#[cfg(not(windows))]
+fn desktop() -> PathBuf {
+    fallback_desktop()
+}
+
+fn is_log_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".log") {
+        return true;
+    }
+    lower
+        .rsplit_once(".log.")
+        .is_some_and(|(_, suffix)| !suffix.is_empty() && suffix.chars().all(|ch| ch.is_ascii_digit()))
+}
+
+/// Collect only recognized log files from a directory's top level.
+/// 只从目录顶层收集可识别的日志文件。
 fn collect_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_file() {
             continue;
         }
         let name = match path.file_name().and_then(|n| n.to_str()) {
             Some(name) => name.to_string(),
             None => continue,
         };
-        // Skip the archive itself and anything the launcher is still writing to.
-        // 跳过压缩包自己，以及启动器可能还在写的文件。
-        if name.ends_with(".zip") {
+        if !is_log_name(&name) {
             continue;
         }
         out.push((format!("{}{}", prefix, name), path));
@@ -67,15 +208,18 @@ fn collect_files(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
 /// Collect a directory tree while retaining its relative path inside the archive.
 /// 递归收集目录，并在压缩包里保留它的相对路径。
 fn collect_tree(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         let name = match path.file_name().and_then(|n| n.to_str()) {
             Some(name) => name,
             None => continue,
         };
-        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
             collect_tree(&path, &format!("{}{}/", prefix, name), out);
-        } else if path.is_file() && !name.ends_with(".zip") {
+        } else if kind.is_file() && is_log_name(name) {
             out.push((format!("{}{}", prefix, name), path));
         }
     }
@@ -86,7 +230,7 @@ fn collect_tree(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
 /// 插件诊断留在各自的 `logs/`；导出时收进来，但不与共享运行日志摊在同一层。
 fn collect_plugin_logs(local: &Path, out: &mut Vec<(String, PathBuf)>) {
     let root = local.join("plugin");
-    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         let path = entry.path();
         if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
             continue;
@@ -102,47 +246,153 @@ fn collect_plugin_logs(local: &Path, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// Zip the log directory into `Desktop\Xelun-Logs-<stamp>.zip`.
-/// 把日志目录压到 `桌面\Xelun-Logs-<时间戳>.zip`。
-pub fn export_logs(local: &Path) -> Value {
-    let dir = local.to_path_buf();
-    if !dir.exists() {
+fn export_logs_to(local: &Path, destination: &Path, include_sensitive: bool) -> Value {
+    if !local.exists() {
         return json!({ "ok": false, "error": "no log directory yet" });
     }
-    let target = desktop().join(format!("Xelun-Logs-{}.zip", stamp()));
-    let file = match std::fs::File::create(&target) {
+    if let Err(error) = fs::create_dir_all(destination) {
+        return json!({ "ok": false, "error": error.to_string() });
+    }
+
+    let target = unique_target(destination);
+    let temporary = target.with_file_name(format!(
+        "{}.part-{}-{}",
+        target.file_name().and_then(|name| name.to_str()).unwrap_or("Xelun-Logs"),
+        std::process::id(),
+        now_millis()
+    ));
+    let file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+    {
         Ok(file) => file,
         Err(error) => return json!({ "ok": false, "error": error.to_string() }),
     };
     let mut zip = zip::ZipWriter::new(file);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
 
-    let mut count = 0;
-    // The top level holds `agent.log` and its rotation; `logs/` holds the shared runtime logs; each
-    // plugin's own `logs/` is included under its plugin id. Keeping those prefixes prevents the
-    // three owners from flattening into one pile.
-    // 顶层放着 `agent.log` 和它的轮转；`logs/` 放着共享运行日志；各插件自己的 `logs/` 按插件 id
-    // 收进包里。保留这些前缀，免得三处日志摊成一堆。
     let mut sources: Vec<(String, PathBuf)> = Vec::new();
-    collect_files(&dir, "", &mut sources);
-    collect_tree(&dir.join("logs"), "logs/", &mut sources);
-    collect_plugin_logs(&dir, &mut sources);
+    collect_files(local, "", &mut sources);
+    collect_tree(&local.join("logs"), "logs/", &mut sources);
+    collect_plugin_logs(local, &mut sources);
+    sources.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let mut included = Vec::new();
+    let mut failed = Vec::new();
+    let mut count = 0usize;
     for (name, path) in sources {
-        let Ok(mut source) = std::fs::File::open(&path) else { continue };
-        if zip.start_file(name, options).is_err() {
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                failed.push(json!({ "file": name, "error": error.to_string() }));
+                continue;
+            }
+        };
+        let modified_before = metadata.modified().ok();
+        let mut source = match File::open(&path) {
+            Ok(source) => source,
+            Err(error) => {
+                failed.push(json!({ "file": name, "error": error.to_string() }));
+                continue;
+            }
+        };
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(metadata.len() >= u32::MAX as u64);
+        if let Err(error) = zip.start_file(&name, options) {
+            failed.push(json!({ "file": name, "error": error.to_string() }));
             continue;
         }
-        if std::io::copy(&mut source, &mut zip).is_ok() {
-            count += 1;
+        let copied = if include_sensitive {
+            std::io::copy(&mut source, &mut zip).map(|_| ())
+        } else {
+            let mut reader = BufReader::new(source);
+            copy_sanitized(&mut reader, &mut zip)
+        };
+        match copied {
+            Ok(()) => {
+                let changed_during_export = fs::metadata(&path)
+                    .map(|after| {
+                        after.len() != metadata.len()
+                            || (modified_before.is_some() && after.modified().ok() != modified_before)
+                    })
+                    .unwrap_or(true);
+                count += 1;
+                included.push(json!({
+                    "file": name,
+                    "bytes": metadata.len(),
+                    "sanitized": !include_sensitive,
+                    "changedDuringExport": changed_during_export
+                }));
+            }
+            Err(error) => {
+                let _ = zip.abort_file();
+                failed.push(json!({ "file": name, "error": error.to_string() }));
+            }
         }
     }
-    if zip.finish().is_err() || count == 0 {
-        let _ = std::fs::remove_file(&target);
-        return json!({ "ok": false, "error": "nothing to export" });
+
+    if count == 0 {
+        drop(zip);
+        let _ = fs::remove_file(&temporary);
+        return json!({
+            "ok": false,
+            "error": if failed.is_empty() { "no log files were found" } else { "none of the log files could be exported" },
+            "failed": failed
+        });
     }
-    let _ = std::fs::File::open(&target).and_then(|mut f| f.flush());
-    json!({ "ok": true, "file": target.to_string_lossy(), "count": count })
+
+    let manifest = json!({
+        "schema": 1,
+        "createdAtUnixMs": now_millis(),
+        "includeSensitive": include_sensitive,
+        "sanitized": !include_sensitive,
+        "warning": "This archive may still contain sensitive information. Do not publish it publicly; share it privately with the developer for troubleshooting.",
+        "files": included,
+        "failed": failed
+    });
+    let manifest_options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    if let Err(error) = zip
+        .start_file(EXPORT_MANIFEST, manifest_options)
+        .and_then(|_| zip.write_all(manifest.to_string().as_bytes()).map_err(Into::into))
+    {
+        drop(zip);
+        let _ = fs::remove_file(&temporary);
+        return json!({ "ok": false, "error": error.to_string() });
+    }
+    if let Err(error) = zip.finish() {
+        let _ = fs::remove_file(&temporary);
+        return json!({ "ok": false, "error": error.to_string() });
+    }
+    let valid = File::open(&temporary)
+        .ok()
+        .and_then(|file| zip::ZipArchive::new(file).ok())
+        .is_some_and(|archive| archive.len() == count + 1);
+    if !valid {
+        let _ = fs::remove_file(&temporary);
+        return json!({ "ok": false, "error": "the exported archive failed verification" });
+    }
+    if let Err(error) = fs::rename(&temporary, &target) {
+        let _ = fs::remove_file(&temporary);
+        return json!({ "ok": false, "error": error.to_string() });
+    }
+
+    json!({
+        "ok": true,
+        "file": target.to_string_lossy(),
+        "count": count,
+        "partial": !failed.is_empty(),
+        "failed": failed,
+        "includeSensitive": include_sensitive,
+        "manifest": EXPORT_MANIFEST
+    })
+}
+
+/// Zip log files into `Desktop\Xelun-Logs-<timestamp>.zip`.
+/// 把日志文件压到 `桌面\Xelun-Logs-<时间戳>.zip`。
+pub fn export_logs(local: &Path, include_sensitive: bool) -> Value {
+    export_logs_to(local, &desktop(), include_sensitive)
 }
 
 /// Remove the launcher's data. `keepConfig` keeps settings and logs, only dropping the extracted copy.
@@ -727,5 +977,131 @@ pub fn sweep_old_versions(local: &Path, current: &str) {
                 crate::sys::log(&format!("cleanup: could not remove old version {name}: {error}"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{export_logs_to, sanitize_log_text};
+    use std::fs;
+    use std::io::Read;
+    use std::path::Path;
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "xelun-maintenance-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn zip_text(path: &Path, name: &str) -> String {
+        let file = fs::File::open(path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut entry = archive.by_name(name).unwrap();
+        let mut text = String::new();
+        entry.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    #[test]
+    fn sanitizer_removes_tokens_accounts_paths_addresses_and_ids() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwbGF5ZXIifQ.signature123456";
+        let raw = format!(
+            "Bearer abcdefghijklmnop accessToken=\"{jwt}\"\n\
+             bare {jwt}\n\
+             account 2641e55b5bb8450e966eedca55db8c12 RareKoKo 5bdfdf820c574531a6aa89e6ad907716 tokenExpiry x\n\
+             path=C:\\Users\\Alice\\AppData\\Local\\Xelun\\logs\\agent.log server=203.0.113.7\n\
+             mail=owner@example.com id=11111111-1111-4111-8111-111111111111\n"
+        );
+        let clean = sanitize_log_text(&raw);
+        for secret in [
+            "signature123456",
+            "abcdefghijklmnop",
+            "RareKoKo",
+            "2641e55b5bb8450e966eedca55db8c12",
+            "5bdfdf820c574531a6aa89e6ad907716",
+            "Alice",
+            "203.0.113.7",
+            "owner@example.com",
+            "11111111-1111-4111-8111-111111111111",
+        ] {
+            assert!(!clean.contains(secret), "secret survived sanitization: {secret}");
+        }
+        for marker in [
+            "[REDACTED_TOKEN]",
+            "[REDACTED_JWT]",
+            "[REDACTED_ACCOUNT_ID]",
+            "[REDACTED_USERNAME]",
+            "[REDACTED_PROFILE_ID]",
+            "[REDACTED_USER]",
+            "[REDACTED_IP]",
+            "[REDACTED_EMAIL]",
+            "[REDACTED_UUID]",
+        ] {
+            assert!(clean.contains(marker), "missing redaction marker: {marker}");
+        }
+    }
+
+    #[test]
+    fn export_defaults_to_redaction_and_optional_raw_copy() {
+        let root = temp_root("export");
+        let local = root.join("local");
+        let desktop = root.join("desktop");
+        fs::create_dir_all(local.join("logs")).unwrap();
+        fs::create_dir_all(local.join("plugin/demo/logs")).unwrap();
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwbGF5ZXIifQ.secret-signature";
+        fs::write(
+            local.join("agent.log"),
+            format!(
+                "account 2641e55b5bb8450e966eedca55db8c12 RareKoKo 5bdfdf820c574531a6aa89e6ad907716\n\
+                 accessToken=\"{jwt}\"\n\
+                 path=C:\\Users\\Alice\\Xelun\\agent.log\n"
+            ),
+        )
+        .unwrap();
+        fs::write(local.join("client-launch.json"), "not a log").unwrap();
+        fs::write(local.join("logs/launcher.log"), "launcher line\n").unwrap();
+        fs::write(local.join("logs/launcher.old.log"), "older launcher line\n").unwrap();
+        fs::write(local.join("plugin/demo/logs/plugin.log"), "plugin line\n").unwrap();
+
+        let safe = export_logs_to(&local, &desktop, false);
+        assert_eq!(safe["ok"], serde_json::json!(true));
+        assert_eq!(safe["includeSensitive"], serde_json::json!(false));
+        let safe_path = safe["file"].as_str().unwrap();
+        let safe_zip = fs::File::open(safe_path).unwrap();
+        let mut safe_archive = zip::ZipArchive::new(safe_zip).unwrap();
+        let names: Vec<String> = (0..safe_archive.len())
+            .map(|index| safe_archive.by_index(index).unwrap().name().to_string())
+            .collect();
+        assert!(names.contains(&"agent.log".to_string()));
+        assert!(names.contains(&"logs/launcher.log".to_string()));
+        assert!(names.contains(&"logs/launcher.old.log".to_string()));
+        assert!(names.contains(&"plugin/demo/logs/plugin.log".to_string()));
+        assert!(names.contains(&"export-manifest.json".to_string()));
+        assert!(!names.iter().any(|name| name == "client-launch.json"));
+
+        let safe_agent = zip_text(Path::new(safe_path), "agent.log");
+        assert!(!safe_agent.contains("RareKoKo"));
+        assert!(!safe_agent.contains("secret-signature"));
+        assert!(!safe_agent.contains("Alice"));
+        assert!(safe_agent.contains("[REDACTED_ACCOUNT_ID]"));
+        let manifest: serde_json::Value =
+            serde_json::from_str(&zip_text(Path::new(safe_path), "export-manifest.json")).unwrap();
+        assert_eq!(manifest["sanitized"], serde_json::json!(true));
+
+        let raw = export_logs_to(&local, &desktop, true);
+        assert_eq!(raw["ok"], serde_json::json!(true));
+        assert_eq!(raw["includeSensitive"], serde_json::json!(true));
+        assert_ne!(safe["file"], raw["file"], "exports in the same millisecond must not overwrite");
+        let raw_agent = zip_text(Path::new(raw["file"].as_str().unwrap()), "agent.log");
+        assert!(raw_agent.contains("RareKoKo"));
+        assert!(raw_agent.contains("secret-signature"));
+        assert!(raw_agent.contains("Alice"));
+
+        let _ = fs::remove_dir_all(root);
     }
 }

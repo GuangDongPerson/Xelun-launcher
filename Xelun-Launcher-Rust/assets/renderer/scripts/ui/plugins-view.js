@@ -151,7 +151,10 @@ export function renderPluginGrid(host, plugins, handlers) {
     return;
   }
   for (const plugin of plugins) {
-    const card = el('div', 'pcard' + (plugin.enabled ? '' : ' is-off') + (plugin.broken ? ' is-broken' : ''));
+    const card = el('div', 'pcard'
+      + (plugin.enabled ? '' : ' is-off')
+      + (plugin.broken ? ' is-broken' : '')
+      + (plugin.updateAvailable ? ' has-update' : ''));
     card.dataset.id = plugin.id;
     card.tabIndex = 0;
     card.setAttribute('role', 'button');
@@ -206,6 +209,13 @@ export function renderPluginGrid(host, plugins, handlers) {
     }
 
     const badges = el('div', 'pcard__badges');
+    if (plugin.updateAvailable) {
+      const hint = el('span', 'pcard__updateHint', t('plugin.updateAvailable'));
+      if (plugin.latestVersion) {
+        hint.title = t('plugin.updateAvailableVersion', plugin.latestVersion);
+      }
+      badges.append(hint);
+    }
     if (plugin.broken) {
       badges.append(el('span', 'pbadge pbadge--bad', t('plugin.broken')));
     } else {

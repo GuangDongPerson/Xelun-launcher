@@ -128,6 +128,12 @@
   font-size: var(--fs-small);
   font-weight: 500;
   color: var(--ink-2);
+  /* The click ripple is a child of this button (ui/motion.js appends it to the host). The item is
+   * already a stacking context through z-index; clipping keeps the circle inside the pill and the
+   * negative z-index (motion.css) keeps it under the label.
+   * 点击涟漪是这颗按钮的子节点（ui/motion.js 会把它挂到宿主上）。z-index 已经让这一项成为层叠
+   * 上下文；这行裁切把圆留在胶囊里，motion.css 里的负 z-index 再把它压到文字下面。 */
+  overflow: hidden;
   transition: color var(--dur-fast) var(--ease-out);
 }
 
@@ -160,6 +166,12 @@
  * "玻璃"的来源；边框只负责收住高光够不到的边。
  */
 .ghost {
+  /* Relative + clipped + isolated: the rescan button receives a ripple from ui/motion.js, and
+   * without these three the circle is positioned against .connect, spills out of the pill and
+   * paints over the label. Same pair of lines on .themebtn below.
+   * 相对定位 + 裁切 + 独立层叠：重新扫描按钮会收到 ui/motion.js 的涟漪，少了这三条，圆会相对
+   * .connect 定位、溢出胶囊并盖住文字。下面 .themebtn 也是同一组设置。 */
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -174,6 +186,8 @@
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-inner-highlight), var(--glass-shadow);
+  overflow: hidden;
+  isolation: isolate;
   transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out),
     background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
@@ -568,12 +582,17 @@
   color: var(--console-ink-dim);
   padding: 4px 8px;
   border-radius: var(--r-s);
-  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .console__action:hover {
   color: #ffffff;
   background: rgba(255, 255, 255, 0.08);
+}
+
+.console__action:active {
+  transform: scale(0.95);
 }
 
 /* Two buttons side by side: only export takes the auto margin on its left, clear log follows right after it · 两个按钮并排：只有导出吃掉左边的自动间距，清空紧跟着它 */
@@ -773,15 +792,479 @@ body[data-phase="injecting"] .btn__spinner {
   display: block;
 }
 
+/* ── Device header: direct client launch + active session · 设备页页头：客户端启动 + 当前会话 ── */
+
+.client-launch {
+  position: relative;
+}
+
+.client-launch__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: var(--r-full);
+  color: var(--accent-fg);
+  background: var(--accent-bg);
+  box-shadow: var(--btn-shadow);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out), transform var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+
+.client-launch__button:hover:not(:disabled) {
+  background: var(--accent-bg-hover);
+  box-shadow: var(--btn-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.client-launch__button:active:not(:disabled) {
+  transform: translateY(0) scale(0.98);
+}
+
+.client-launch__button:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+
+.client-launch__play,
+.client-launch__chevron {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+
+.client-launch__chevron {
+  width: 13px;
+  height: 13px;
+  opacity: 0.78;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+
+.client-launch__button[aria-expanded="true"] .client-launch__chevron {
+  transform: rotate(180deg);
+}
+
+.client-launch__spinner {
+  display: none;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  border: 1.7px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+
+.client-launch__button.is-busy .client-launch__spinner {
+  display: block;
+}
+
+.client-launch__button.is-busy .client-launch__play,
+.client-launch__button.is-busy .client-launch__chevron {
+  display: none;
+}
+
+.client-launch__menu {
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 0;
+  z-index: 100;
+  display: grid;
+  gap: 3px;
+  width: 250px;
+  padding: 6px;
+  border: 1px solid var(--glass-border-hover);
+  border-radius: var(--r-l);
+  background: color-mix(in srgb, var(--surface) 98%, transparent);
+  box-shadow: var(--shadow-card-hover);
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+  animation: client-menu-in 160ms var(--ease-out);
+}
+
+.client-launch__menu[hidden] {
+  display: none;
+}
+
+@keyframes client-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+    filter: var(--motion-blur);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+.client-launch__option {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border-radius: var(--r-m);
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+.client-launch__option:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.client-launch__option:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.client-launch__option:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.client-launch__logo {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.client-launch__logo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+[data-theme="light"] .client-launch__logo--lunar img {
+  filter: invert(1);
+}
+
+.client-launch__option-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.client-launch__option-copy b {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.client-launch__option-copy small {
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.account-picker {
+  position: relative;
+}
+
+.account-chip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 42px;
+  max-width: 220px;
+  padding: 4px 12px 4px 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-full);
+  background: var(--bg-panel);
+  box-shadow: var(--glass-inner-highlight), var(--glass-shadow);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  color: var(--ink);
+  text-align: left;
+  transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+
+.account-chip:hover {
+  border-color: var(--glass-border-hover);
+  background: var(--glass-surface-hover);
+}
+
+.account-chip__avatar {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: 50%;
+  color: var(--ink);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.account-chip__avatar img,
+.account-chip__fallback {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+}
+
+.account-chip__avatar img {
+  display: block;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.account-chip__avatar [hidden] {
+  display: none;
+}
+
+.account-chip__fallback {
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.account-chip__copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.account-chip__name,
+.account-chip__hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-chip__name {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.account-chip__hint {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--ink-3);
+}
+
+.account-chip__chevron {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  margin-left: -2px;
+  color: var(--ink-3);
+  transition: transform var(--dur-base) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.account-chip__chevron[hidden] {
+  display: none;
+}
+
+.account-chip[aria-expanded="true"] .account-chip__chevron {
+  color: var(--ink);
+  transform: rotate(180deg);
+}
+
+.account-menu {
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 0;
+  z-index: 100;
+  width: 260px;
+  padding: 7px;
+  border: 1px solid var(--glass-border-hover);
+  border-radius: var(--r-l);
+  background: color-mix(in srgb, var(--surface) 98%, transparent);
+  box-shadow: var(--shadow-card-hover);
+  backdrop-filter: blur(18px) saturate(1.1);
+  -webkit-backdrop-filter: blur(18px) saturate(1.1);
+}
+
+.account-menu[hidden] {
+  display: none;
+}
+
+.account-menu.is-opening {
+  animation: client-menu-in 190ms var(--ease-out) both;
+}
+
+.account-menu.is-closing {
+  pointer-events: none;
+  animation: account-menu-out 150ms var(--ease-out) both;
+}
+
+@keyframes account-menu-out {
+  from {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-5px) scale(0.98);
+    filter: var(--motion-blur);
+  }
+}
+
+.account-menu__title {
+  padding: 4px 7px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: 0.03em;
+}
+
+.account-menu__list {
+  display: grid;
+  gap: 3px;
+  max-height: 264px;
+  overflow: auto;
+}
+
+.account-option {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: var(--r-m);
+  color: var(--ink);
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+
+.account-option:hover:not(:disabled) {
+  background: var(--surface-3);
+}
+
+.account-option.is-active {
+  background: var(--accent-soft);
+}
+
+.account-option:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+
+.account-option__avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.account-option__avatar img,
+.account-option__fallback {
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+}
+
+.account-option__avatar img {
+  display: block;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.account-option__avatar [hidden] {
+  display: none;
+}
+
+.account-option__fallback {
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.account-option__copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.account-option__copy b,
+.account-option__copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-option__copy b {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.account-option__copy small {
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.account-option__check {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.account-menu__empty {
+  padding: 16px 10px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-menu.is-opening,
+  .account-menu.is-closing {
+    animation: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .account-chip__hint {
+    display: none;
+  }
+
+  .account-chip {
+    height: 38px;
+  }
+}
+
 /* ── Theme toggle (light / dark / auto) · 主题切换按钮（浅色 / 暗色 / 自动） ── */
 
 .themebtn {
+  /* Relative + clipped + isolated for the same ripple reason as .ghost. */
+  position: relative;
   display: grid;
   place-items: center;
   width: 30px;
   height: 30px;
   border-radius: var(--r-s);
   color: var(--ink-2);
+  overflow: hidden;
+  isolation: isolate;
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
     transform var(--dur-fast) var(--ease-out);
 }
@@ -810,7 +1293,8 @@ body[data-phase="injecting"] .btn__spinner {
 
 html[data-mode="auto"] .themebtn__icon--auto,
 html[data-mode="light"] .themebtn__icon--light,
-html[data-mode="dark"] .themebtn__icon--dark {
+html[data-mode="dark"] .themebtn__icon--dark,
+html:not([data-mode="light"]):not([data-mode="dark"]) .themebtn__icon--auto {
   opacity: 1;
   transform: none;
 }
@@ -1027,6 +1511,33 @@ html[data-mode="dark"] .themebtn__icon--dark {
   font-size: 10.5px;
   color: var(--ink-4);
   letter-spacing: 0.01em;
+}
+
+.about-legal {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 11px;
+}
+
+.about-legal__link {
+  padding: 1px 2px;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+.about-legal__link:hover,
+.about-legal__link:focus-visible {
+  color: var(--ink);
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 @media (max-width: 720px) {
@@ -1488,12 +1999,17 @@ html[data-mode="dark"] .themebtn__icon--dark {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.32);
   opacity: 0;
   transform: translateY(10px) scale(0.98);
-  transition: opacity 0.24s ease, transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1);
+  filter: var(--motion-blur);
+  transition:
+    opacity 0.24s ease,
+    transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1),
+    filter 0.24s ease;
 }
 
 .modal.is-open .modal__card {
   opacity: 1;
   transform: none;
+  filter: none;
 }
 
 .modal__title {
@@ -1594,6 +2110,286 @@ html[data-mode="dark"] .themebtn__icon--dark {
   display: none;
 }
 
+/* ── First-use legal confirmation and built-in document viewer ── */
+
+.legal-consent {
+  z-index: 94;
+}
+
+.legal-consent__card {
+  width: min(460px, calc(100vw - 48px));
+}
+
+.legal-consent__docs {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  margin-top: 14px;
+}
+
+.legal-consent__doc {
+  padding: 2px 3px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+  transition: color var(--dur-fast) var(--ease-out),
+    text-decoration-color var(--dur-fast) var(--ease-out);
+}
+
+.legal-consent__doc:hover,
+.legal-consent__doc:focus-visible {
+  color: var(--accent);
+  outline: none;
+  text-decoration-color: currentColor;
+}
+
+.legal-viewer {
+  z-index: 96;
+}
+
+.legal-viewer__card {
+  width: min(900px, calc(100vw - 48px));
+  max-height: min(820px, calc(100vh - 48px));
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.legal-viewer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 17px 18px 13px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.legal-viewer__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.legal-viewer__close {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 21px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.legal-viewer__close:hover,
+.legal-viewer__close:focus-visible {
+  color: var(--ink);
+  background: var(--surface-3);
+  border-color: var(--line);
+  outline: none;
+}
+
+.legal-viewer__body {
+  flex: 1 1 auto;
+  min-height: 180px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 22px 28px 28px;
+  scrollbar-gutter: stable;
+}
+
+.legal-viewer__foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 13px 20px 17px;
+  border-top: 1px solid var(--line);
+}
+
+.legal-viewer__foot .fx-btn {
+  flex: 0 0 auto;
+  width: 132px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 18px;
+}
+
+/* Markdown documents use a readable legal-document rhythm rather than the compact release-note
+ * spacing. Tables are wrapped by the renderer so wide comparison rows scroll inside the document
+ * without widening the dialog.
+ * Markdown 法律文档采用更适合长文阅读的间距；渲染器为表格加上滚动容器，宽表格只在正文内横向滚动。 */
+.legal-doc {
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.72;
+  user-select: text;
+}
+
+.legal-doc > :first-child {
+  margin-top: 0;
+}
+
+.legal-doc > :last-child {
+  margin-bottom: 0;
+}
+
+.legal-doc h1,
+.legal-doc h2,
+.legal-doc h3,
+.legal-doc h4,
+.legal-doc h5,
+.legal-doc h6 {
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.legal-doc h1 {
+  margin: 0 0 18px;
+  font-size: 20px;
+}
+
+.legal-doc h2 {
+  margin: 25px 0 10px;
+  padding-top: 2px;
+  font-size: 15.5px;
+}
+
+.legal-doc h3 {
+  margin: 18px 0 7px;
+  font-size: 13.5px;
+}
+
+.legal-doc h4,
+.legal-doc h5,
+.legal-doc h6 {
+  margin: 15px 0 6px;
+  font-size: 12.5px;
+}
+
+.legal-doc p {
+  margin: 0 0 11px;
+}
+
+.legal-doc strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.legal-doc ul,
+.legal-doc ol {
+  margin: 0 0 12px;
+  padding-left: 22px;
+}
+
+.legal-doc ul {
+  list-style: disc;
+}
+
+.legal-doc ol {
+  list-style: decimal;
+}
+
+.legal-doc li {
+  margin: 0 0 5px;
+  padding-left: 2px;
+}
+
+.legal-doc li::marker {
+  color: var(--ink-3);
+}
+
+.legal-doc hr {
+  margin: 20px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+
+.legal-doc blockquote {
+  margin: 0 0 12px;
+  padding: 4px 0 4px 13px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--ink-3);
+}
+
+.legal-doc a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.legal-doc code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--line);
+  color: var(--ink);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+}
+
+.legal-doc .md-table-wrap {
+  width: 100%;
+  margin: 4px 0 16px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+  background: var(--surface-2);
+}
+
+.legal-doc table {
+  width: 100%;
+  min-width: 620px;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.legal-doc th,
+.legal-doc td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.legal-doc th {
+  color: var(--ink);
+  background: var(--surface-3);
+  font-weight: 600;
+}
+
+.legal-doc tr:last-child td {
+  border-bottom: 0;
+}
+
+@media (max-width: 720px) {
+  .legal-viewer__card {
+    width: calc(100vw - 28px);
+    max-height: calc(100vh - 28px);
+  }
+
+  .legal-viewer__body {
+    padding: 18px 18px 24px;
+  }
+}
+
 /* ── HUD quick-adjust stick · HUD 快捷调整摇杆 ──────────── */
 /*
  * Same overlay mechanics as the confirm dialog, because it is the same kind of thing: a modal the
@@ -1639,12 +2435,17 @@ html[data-mode="dark"] .themebtn__icon--dark {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.34);
   opacity: 0;
   transform: translateY(10px) scale(0.985);
-  transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1);
+  filter: var(--motion-blur);
+  transition:
+    opacity 0.22s ease,
+    transform 0.22s cubic-bezier(0.2, 0.9, 0.3, 1),
+    filter 0.22s ease;
 }
 
 .hudstick__card.is-open {
   opacity: 1;
   transform: none;
+  filter: none;
 }
 
 .hudstick__head {
@@ -2122,6 +2923,45 @@ body:not([data-view="devices"]) .toolbar__right {
   font-variant-numeric: tabular-nums;
 }
 
+/* Theme catalogue: native select plus a compact four-chip palette sample · 主题目录：原生下拉加四枚色样 */
+.theme-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-picker__preview {
+  display: grid;
+  grid-template-columns: repeat(2, 8px);
+  grid-template-rows: repeat(2, 8px);
+  width: 20px;
+  height: 20px;
+  padding: 2px;
+  flex: 0 0 auto;
+  gap: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.theme-picker__chip {
+  width: 8px;
+  height: 8px;
+  background: var(--theme-chip);
+}
+
+.theme-picker__select {
+  min-width: 176px;
+}
+
+.theme-picker__status {
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Switch · 开关 */
 .switch {
   position: relative;
@@ -2537,6 +3377,27 @@ body:not([data-view="devices"]) .toolbar__right {
 
 .pcard.is-broken {
   border-color: var(--danger-border);
+}
+
+.pcard.has-update {
+  border-color: #2fae6d;
+  outline: 2px solid rgba(47, 174, 109, 0.72);
+  outline-offset: -2px;
+}
+
+.pcard.has-update:hover {
+  border-color: #43ca82;
+  outline-color: rgba(67, 202, 130, 0.88);
+}
+
+.pcard__updateHint {
+  font: 600 10px/1.5 var(--font-sans);
+  color: #16794a;
+  letter-spacing: 0.02em;
+}
+
+[data-mode="dark"] .pcard__updateHint {
+  color: #67d99d;
 }
 
 .pcard__head {
@@ -3815,12 +4676,11 @@ html.is-glass .hudstick__card {
  * `--bg-segmented` / `--glass-active-pill`，规则和这段注释才都还是真的。
  */
 .segmented__track {
-  /* 位移 260ms、宽度 520ms —— 这是“玻璃变液体”的全部秘密。
-   * 宽度比位移慢，切换途中滑块还没缩到目标宽度就已经滑到位，看起来是被拉长了再收回；
-   * 位移曲线带 1.30 的过冲，落位时轻轻弹一下。两条曲线错开，才有惯性而不是平移。 */
-  transition:
-    transform 260ms cubic-bezier(0.34, 1.30, 0.42, 1),
-    width 520ms cubic-bezier(0.62, 0, 0.24, 1);
+  /* Transform 与 width 都由 ui/motion.js 的同一段关键帧驱动：保留轻微液体回弹，但位移和宽度
+   * 的绝对过冲都封顶为 6px，不再随跨越距离或切换前的宽度成比例放大。
+   * Both transform and width are driven by one keyframe set in ui/motion.js. The liquid settle
+   * remains subtle while both position and width overshoot are capped at an absolute six pixels. */
+  transition: none;
 }
 
 .segmented__item {
@@ -4250,11 +5110,34 @@ html.is-glass .hudstick__card {
 
 /* ── Bar: game chip + search on the left, actions on the right ── */
 
+.media__bar {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+
 .media__left {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: var(--gap-12);
+  flex: 1 1 280px;
   min-width: 0;
+}
+
+.media__bar > .media__bar-actions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.media__action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
 }
 
 .media__game {
@@ -5043,3 +5926,189 @@ body[data-view="replays"] .mediabar.is-on {
   border-color: transparent;
   opacity: 0.92;
 }
+
+/* ── Replay action rows · 回放卡片动作分组 ─────────────────── */
+
+/* The replay card's actions live in two deliberate rows: playback controls first, then sharing
+ * and file management. The old single flex-wrap row depended on every label's exact length and
+ * broke into a ragged pile when translations grew. Fixed rows keep the visual rhythm stable at
+ * narrow window widths and in either language. */
+/* 回放卡的动作分成两行：先放播放控制，再放分享与文件管理。旧的单行自动换行依赖每条文案的精确
+ * 长度，翻译一长就排得七零八落。固定分组让窄窗口和中英文切换下的节奏都保持稳定。 */
+.media__tools--replay,
+.media__tools--island {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.media__tool-row {
+  display: grid;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.media__tool-row > button,
+.media__tool-row > .select {
+  width: 100%;
+  min-width: 0;
+}
+
+.media__tool-row .ghost--tiny {
+  height: 26px;
+  padding: 0 6px;
+}
+
+.media__tool-row--playback {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.media__tool-row--files {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.media__tool-row--island {
+  grid-template-columns: minmax(54px, 0.72fr) minmax(88px, 1.2fr) minmax(96px, 1.3fr);
+}
+
+.media__tool-row--island-files {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.media__tool-row--island > .media__select {
+  height: 26px;
+  padding: 0 8px;
+  gap: 4px;
+  justify-content: flex-start;
+  border: 1px solid var(--border-hairline);
+  border-radius: 7px;
+  background: var(--bg-subtle-fill);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--ink-2);
+  font: 500 11.5px / 1.4 var(--font-sans);
+}
+
+.media__tool-row--island > .media__select:hover {
+  border-color: var(--border-hover);
+  background: var(--bg-panel-hover);
+}
+
+.media__tool-row--island > .media__select:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
+.media__tool-row--island > .media__select::picker-icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* ── Replay upload route picker · 回放上传线路选择 ─────────── */
+
+.media__upload-settings {
+  position: relative;
+  display: inline-flex;
+}
+
+.media__upload-settings-trigger {
+  cursor: pointer;
+  user-select: none;
+}
+
+.media__upload-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 172px;
+  padding: 5px;
+  border-radius: 12px;
+  transform-origin: top right;
+}
+
+.media__upload-menu[hidden] {
+  display: none;
+}
+
+.media__upload-menu.is-opening {
+  animation: media-upload-menu-in 190ms var(--ease-out) both;
+}
+
+.media__upload-menu.is-closing {
+  animation: media-upload-menu-out 150ms var(--ease-out) both;
+  pointer-events: none;
+}
+
+@keyframes media-upload-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-7px) scale(0.96);
+    filter: var(--motion-blur);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+@keyframes media-upload-menu-out {
+  from {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.97);
+    filter: var(--motion-blur);
+  }
+}
+
+.media__upload-option {
+  width: 100%;
+  justify-content: flex-start;
+  height: 30px;
+  padding: 0 10px;
+  text-align: left;
+}
+
+.media__upload-option.is-selected {
+  color: var(--invert-fg);
+  background: var(--invert-bg);
+  border-color: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media__upload-menu.is-opening,
+  .media__upload-menu.is-closing {
+    animation: none;
+  }
+}
+
+/* ── Upload verification popup · 上传人机验证弹窗 ─────────── */
+
+.upload-verify__card {
+  width: min(760px, calc(100vw - 48px));
+  max-height: calc(100vh - 64px);
+  display: flex;
+  flex-direction: column;
+}
+
+.upload-verify__frame {
+  display: block;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 280px;
+  height: min(54vh, 460px);
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+}
+

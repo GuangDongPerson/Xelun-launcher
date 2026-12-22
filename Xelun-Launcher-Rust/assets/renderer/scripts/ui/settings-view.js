@@ -12,6 +12,7 @@
 
 import { t, fieldText, optionText, locale, locales, requestedLocale, localised } from '../i18n.js';
 import { createSwitchControl } from './switch-control.js';
+import { THEME_OPTIONS } from './theme.js';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -69,6 +70,47 @@ function selectControl(field, value, onChange) {
   }
   select.addEventListener('change', () => onChange(select.value));
   return select;
+}
+
+/**
+ * Theme selector with a four-chip palette preview. The native select stays keyboard and IME
+ * friendly, while the chips make the visual difference between monochrome and colour palettes
+ * legible before the selection is committed.
+ *
+ * 带四枚色样预览的主题选择器。原生 select 保留完整的键盘与输入法可达性，色样则在选择前就让人看清
+ * 黑白与彩色调色板的差异。
+ */
+function themePickerControl(value, onChange) {
+  const wrap = el('div', 'theme-picker');
+  const preview = el('span', 'theme-picker__preview');
+  preview.setAttribute('aria-hidden', 'true');
+  const select = el('select', 'select theme-picker__select');
+  select.setAttribute('aria-label', t('injector.theme.label'));
+
+  for (const option of THEME_OPTIONS) {
+    const node = el('option', '', t(option.labelKey));
+    node.value = option.value;
+    select.append(node);
+  }
+
+  const paint = (mode) => {
+    const option = THEME_OPTIONS.find((item) => item.value === mode) || THEME_OPTIONS[0];
+    select.value = option.value;
+    preview.replaceChildren();
+    for (const colour of option.swatches) {
+      const chip = el('span', 'theme-picker__chip');
+      chip.style.setProperty('--theme-chip', colour);
+      preview.append(chip);
+    }
+  };
+
+  paint(String(value || 'auto'));
+  select.addEventListener('change', () => {
+    paint(select.value);
+    onChange(select.value);
+  });
+  wrap.append(preview, select);
+  return wrap;
 }
 
 function rangeControl(field, value, onChange) {
@@ -452,10 +494,13 @@ export function renderModSettings(host, fields, values, onChange, onAction) {
  * 插件自己的属性，所以这一行搬到了插件页（字段表里的 `action` 行，`modPath`）。下面那条目录快捷入口
  * 现在只剩"日志目录"——"模组配置"也跟着搬过去了，所以 `state.modPath` 在这个函数里已经不再被读取。
  * @param {HTMLElement} host
- * @param {{logLines:number, showLogTab:boolean, theme:{mode:string}, modPath:string|null, version:string,
+ * @param {{logLines:number, showLogTab:boolean, theme:{mode:string, resolved:string, customBase:string,
+ *          background:string}, modPath:string|null, version:string,
  *          autoInject:boolean, autoInjectDelaySec:number, launchOnStartup:boolean,
  *          mcpEnabled:boolean, mcpAddress:string, mcpPort:number}} state
  * @param {{onLogLines:(n:number)=>void, onShowLogTab:(on:boolean)=>void, onTheme:(mode:string)=>void,
+ *          onThemeBase:(base:string)=>void, onThemePickBackground:()=>void,
+ *          onThemeClearBackground:()=>void,
  *          onOpenFolder:(which:string)=>void, onAutoInject:(on:boolean)=>void,
  *          onAutoInjectDelay:(seconds:number)=>void, onLaunchOnStartup:(on:boolean)=>void,
  *          onMcpEnabled:(on:boolean)=>void, onMcpAddress:(address:string)=>void,
@@ -482,19 +527,68 @@ export function renderAppSettings(host, state, actions) {
   ));
   host.append(langRow.wrap);
 
-  // Theme
-  // 主题
-  const themeRow = row({ key: 'theme', labelKey: 'injector.theme.label' });
-  themeRow.control.append(segmentedControl(
-    { options: [
-      { value: 'auto', labelKey: 'injector.theme.auto' },
-      { value: 'light', labelKey: 'injector.theme.light' },
-      { value: 'dark', labelKey: 'injector.theme.dark' }
-    ] },
-    state.theme.mode,
-    actions.onTheme
-  ));
+  // Theme: the original Auto / Light / Dark values stay intact and sit beside the added palettes.
+  // The custom-image mode owns two extra rows, so its image and base choices are never hidden in a
+  // submenu or lost when the page is repainted.
+  // 主题：原有自动 / 浅色 / 深色取值保持不变，与新调色板并列。自定义图片模式拥有两行专属设置，
+  // 图片与基础明暗不会藏进二级菜单，也不会因页面重绘而丢失。
+  const themeRow = row({
+    key: 'theme',
+    labelKey: 'injector.theme.label',
+    hintKey: 'injector.theme.hint'
+  });
+  themeRow.control.append(themePickerControl(state.theme.mode, actions.onTheme));
   host.append(themeRow.wrap);
+
+  if (state.theme.mode === 'custom') {
+    const imageRow = row({
+      key: 'themeBackground',
+      labelKey: 'injector.theme.image.label',
+      hintKey: 'injector.theme.image.hint'
+    });
+    imageRow.control.append(el(
+      'span',
+      'srow__value theme-picker__status',
+      t(state.theme.background
+        ? 'injector.theme.image.selected'
+        : 'injector.theme.image.none')
+    ));
+    const imageButtons = el('div', 'btnrow');
+    const pick = el(
+      'button',
+      'ghost ghost--tiny',
+      t(state.theme.background
+        ? 'injector.theme.image.replace'
+        : 'injector.theme.image.choose')
+    );
+    pick.type = 'button';
+    pick.addEventListener('click', () => actions.onThemePickBackground());
+    imageButtons.append(pick);
+    if (state.theme.background) {
+      const clear = el('button', 'ghost ghost--tiny', t('injector.theme.image.clear'));
+      clear.type = 'button';
+      clear.addEventListener('click', () => actions.onThemeClearBackground());
+      imageButtons.append(clear);
+    }
+    imageRow.control.append(imageButtons);
+    host.append(imageRow.wrap);
+
+    const baseRow = row({
+      key: 'themeCustomBase',
+      labelKey: 'injector.theme.base.label',
+      hintKey: 'injector.theme.base.hint'
+    });
+    baseRow.control.append(segmentedControl(
+      { options: [
+        { value: 'auto', labelKey: 'injector.theme.auto' },
+        { value: 'light', labelKey: 'injector.theme.light' },
+        { value: 'dark', labelKey: 'injector.theme.dark' }
+      ] },
+      state.theme.customBase || 'auto',
+      actions.onThemeBase
+    ));
+    host.append(baseRow.wrap);
+  }
 
   // Log line count
   // 日志行数

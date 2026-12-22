@@ -647,6 +647,21 @@ fn classify(url: &str) -> Option<Link> {
     Some(Link { kind: Some("release"), owner, repo, tag })
 }
 
+/// Canonical GitHub release feed for a catalogue download.
+///
+/// <p>Even when the catalogue points at one tagged asset, future checks ask the repository's
+/// `releases/latest`; the install URL names a frozen file, not the moving source of updates.
+fn update_source(url: &str) -> Option<String> {
+    let link = classify(url)?;
+    match link.kind {
+        Some("release") | Some("asset") => Some(format!(
+            "https://github.com/{}/{}/releases/latest",
+            link.owner, link.repo
+        )),
+        _ => None,
+    }
+}
+
 /// What the catalogue declared, and whether the installer can use it.
 struct DeclaredLink {
     /// The URL the card will install from — empty when the declared one was refused.
@@ -955,6 +970,7 @@ pub fn install(url: &str, on_progress: &dyn Fn(u64, u64)) -> Value {
     if !url.starts_with("https://") && !loopback {
         return json!({ "ok": false, "error": "the download link is not https" });
     }
+    let source = update_source(url);
     // A catalogue entry names a release; the jar inside it is resolved first. This is the only step
     // that needs the network twice, and it is why a release link is worth accepting at all.
     // 目录条目写的是一个发行版；里面的 jar 要先解析出来。这是唯一需要两次联网的一步，也是接受发行版
@@ -1013,6 +1029,15 @@ pub fn install(url: &str, on_progress: &dyn Fn(u64, u64)) -> Value {
     if result["ok"].as_bool() == Some(true) {
         result["size"] = json!(bytes.len());
         result["name"] = json!(name);
+        if let (Some(id), Some(source)) = (result["id"].as_str(), source.as_deref()) {
+            if let Err(error) = crate::plugins::remember_store_source(id, source) {
+                crate::sys::log(&format!(
+                    "store: installed {id}, but could not remember its update source: {error}"
+                ));
+            } else {
+                result["updateUrl"] = json!(source);
+            }
+        }
     }
     result
 }
@@ -1108,6 +1133,20 @@ mod tests {
             assert_eq!(classify(page).unwrap().kind, None, "{page}");
         }
         assert!(classify("https://example.com/o/r/releases").is_none());
+    }
+
+    #[test]
+    fn store_downloads_keep_a_canonical_release_update_source() {
+        assert_eq!(
+            update_source("https://github.com/o/r/releases/latest").as_deref(),
+            Some("https://github.com/o/r/releases/latest")
+        );
+        assert_eq!(
+            update_source("https://github.com/o/r/releases/download/v1.2/plugin.jar").as_deref(),
+            Some("https://github.com/o/r/releases/latest")
+        );
+        assert!(update_source("https://github.com/o/r").is_none());
+        assert!(update_source("https://example.com/o/r/releases/latest").is_none());
     }
 
     #[test]

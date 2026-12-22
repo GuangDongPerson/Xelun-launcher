@@ -58,6 +58,25 @@ function button(label, className, onClick, title) {
   return node;
 }
 
+const uploadSettingsControllers = new WeakMap();
+
+/**
+ * Close whichever upload-settings menu is currently visible, including one already fading out.
+ * The controller keeps the menu alive until its exit animation has finished.
+ * 关闭当前可见的回放上传设置菜单（包括正在淡出的菜单）。控制器会保留菜单，直到退场动画完成。
+ */
+export function closeOpenUploadSettingsMenu(root = document) {
+  const current = root.querySelector(
+    '.media__upload-settings:not([data-state="closed"])'
+  );
+  const controller = current && uploadSettingsControllers.get(current);
+  if (!controller) {
+    return false;
+  }
+  controller.close();
+  return true;
+}
+
 function formatDate(ms) {
   if (!ms) {
     return '';
@@ -349,25 +368,29 @@ function replayCard(item, game, handlers, ctx) {
   const meta = [item.server, formatDate(item.created || item.modified), formatSize(item.size)].filter(Boolean).join(' · ');
   card.append(el('p', 'pcard__desc media__meta', meta));
 
-  const tools = el('div', 'media__tools');
+  const tools = el('div', 'media__tools media__tools--replay');
   const live = game && game.inWorld;
+  const playbackTools = el('div', 'media__tool-row media__tool-row--playback');
   const play = button(t('media.play'), 'media__primary', () => handlers.request('play ' + item.file), t('media.playHint'));
   const here = button(t('media.playHere'), '', () => handlers.request('play-here ' + item.file), t('media.playHereHint'));
   play.disabled = !live;
   here.disabled = !live;
-  tools.append(play, here);
   const sharing = handlers.sharing && handlers.sharing.has(item.file);
   const web = button(t(sharing ? 'media.sharing' : 'media.web'), '', () => handlers.webViewer(item), t('media.webHint'));
   web.disabled = !!sharing;
-  tools.append(web);
+  playbackTools.append(play, here, web);
+  tools.append(playbackTools);
+
+  const fileTools = el('div', 'media__tool-row media__tool-row--files');
   const share = button(t(sharing ? 'media.sharing' : 'media.share'), '', () => handlers.share(item), t('media.shareHint'));
   share.disabled = !!sharing;
-  tools.append(share);
-  const spacer = el('span', 'media__spacer');
-  tools.append(spacer);
-  tools.append(button(t('media.rename'), '', () => name.edit()));
-  tools.append(button(t('media.show'), '', () => handlers.reveal(item)));
-  tools.append(button(t('media.delete'), 'ghost--danger', () => handlers.remove(item)));
+  fileTools.append(
+    share,
+    button(t('media.rename'), '', () => name.edit()),
+    button(t('media.show'), '', () => handlers.reveal(item), t('media.showHint')),
+    button(t('media.delete'), 'ghost--danger', () => handlers.remove(item))
+  );
+  tools.append(fileTools);
   card.append(actionRow(tools));
 
   if (ctx.picked.has(item.file)) {
@@ -413,7 +436,7 @@ function islandCard(item, game, handlers) {
   card.append(head);
   card.append(el('p', 'pcard__desc media__meta', [formatDate(item.modified), formatSize(item.size)].filter(Boolean).join(' · ')));
 
-  const tools = el('div', 'media__tools');
+  const tools = el('div', 'media__tools media__tools--island');
   // `.select` as well as `.media__select`: the glass picker (base-select + `::picker(select)` plus
   // the 190 ms open/close) lives on `.select`, and a bare `<select>` would fall back to the system
   // list — a grey square-cornered box in the middle of a glass page.
@@ -431,14 +454,20 @@ function islandCard(item, game, handlers) {
     handlers.request('island@' + rotation.value + ' ' + item.file);
   }, t('media.placeHint'));
   place.disabled = !(game && game.inWorld);
-  tools.append(place, rotation);
-  tools.append(el('span', 'media__spacer'));
+  const controls = el('div', 'media__tool-row media__tool-row--island');
+  controls.append(
+    place,
+    rotation,
+    button(t('media.show'), '', () => handlers.reveal(item), t('media.showHint'))
+  );
+  tools.append(controls);
   if (!item.builtin) {
-    tools.append(button(t('media.rename'), '', () => name.edit()));
-  }
-  tools.append(button(t('media.show'), '', () => handlers.reveal(item)));
-  if (!item.builtin) {
-    tools.append(button(t('media.delete'), 'ghost--danger', () => handlers.remove(item)));
+    const fileTools = el('div', 'media__tool-row media__tool-row--island-files');
+    fileTools.append(
+      button(t('media.rename'), '', () => name.edit()),
+      button(t('media.delete'), 'ghost--danger', () => handlers.remove(item))
+    );
+    tools.append(fileTools);
   }
   card.append(actionRow(tools));
   return card;
@@ -838,21 +867,182 @@ export function renderMedia(host, kind, data, game, handlers) {
   }
   bar.append(left);
 
-  const actions = el('div', 'plugins__actions');
+  const actions = el('div', 'plugins__actions media__bar-actions');
   const live = game && game.inWorld;
+  const primaryGroup = el('div', 'media__action-group');
   if (kind === 'replay') {
     const rec = button(t('media.rec'), '', () => handlers.request('rec'), t('media.recHint'));
+    const uploadSettings = el('div', 'media__upload-settings');
+    uploadSettings.dataset.state = 'closed';
+    const uploadTrigger = el('button', 'ghost ghost--tiny media__upload-settings-trigger',
+      t('media.uploadSettings'));
+    uploadTrigger.type = 'button';
+    uploadTrigger.title = t('media.uploadSettingsHint');
+    uploadTrigger.setAttribute('aria-label', t('media.uploadSettings'));
+    uploadTrigger.setAttribute('aria-haspopup', 'true');
+    uploadTrigger.setAttribute('aria-expanded', 'false');
+    const uploadMenu = el('div', 'media__upload-menu');
+    uploadMenu.hidden = true;
+    uploadMenu.setAttribute('role', 'group');
+    uploadMenu.setAttribute('aria-label', t('media.uploadSettings'));
+
+    let state = 'closed';
+    let stateTimer = 0;
+    const closeCallbacks = [];
+    const reduceMotion = window.matchMedia
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    function setState(next) {
+      state = next;
+      uploadSettings.dataset.state = next;
+      uploadTrigger.setAttribute(
+        'aria-expanded',
+        next === 'opening' || next === 'open' ? 'true' : 'false'
+      );
+    }
+
+    function finishClose() {
+      if (state === 'closed') {
+        return;
+      }
+      window.clearTimeout(stateTimer);
+      stateTimer = 0;
+      uploadMenu.classList.remove('is-closing');
+      uploadMenu.hidden = true;
+      setState('closed');
+      const callbacks = closeCallbacks.splice(0);
+      for (const callback of callbacks) {
+        callback();
+      }
+    }
+
+    const controller = {
+      close(after) {
+        if (state === 'closed') {
+          if (after) {
+            after();
+          }
+          return;
+        }
+        if (after) {
+          closeCallbacks.push(after);
+        }
+        if (state === 'closing') {
+          return;
+        }
+        window.clearTimeout(stateTimer);
+        stateTimer = 0;
+        setState('closing');
+        uploadMenu.classList.remove('is-opening');
+        if (reduceMotion) {
+          finishClose();
+          return;
+        }
+        void uploadMenu.offsetWidth;
+        uploadMenu.classList.add('is-closing');
+        // Animation events cover the normal path; the timer also settles the menu if the
+        // WebView suppresses animation events while the window is occluded.
+        // 动画事件负责常规路径；窗口被遮挡时 WebView 可能不派发动画事件，因此用定时器兜底。
+        stateTimer = window.setTimeout(finishClose, 240);
+      },
+      open() {
+        if (state === 'opening' || state === 'open') {
+          return;
+        }
+        if (state === 'closing') {
+          finishClose();
+          if (!uploadSettings.isConnected) {
+            return;
+          }
+        }
+        uploadMenu.classList.remove('is-opening', 'is-closing');
+        uploadMenu.hidden = false;
+        void uploadMenu.offsetWidth;
+        if (reduceMotion) {
+          setState('open');
+          return;
+        }
+        setState('opening');
+        uploadMenu.classList.add('is-opening');
+        stateTimer = window.setTimeout(() => {
+          if (state === 'opening') {
+            uploadMenu.classList.remove('is-opening');
+            setState('open');
+          }
+        }, 240);
+      },
+      toggle() {
+        if (state === 'closing' || state === 'closed') {
+          controller.open();
+        } else {
+          controller.close();
+        }
+      }
+    };
+    uploadSettingsControllers.set(uploadSettings, controller);
+
+    uploadMenu.addEventListener('animationend', (event) => {
+      if (event.target !== uploadMenu) {
+        return;
+      }
+      if (event.animationName === 'media-upload-menu-in' && state === 'opening') {
+        window.clearTimeout(stateTimer);
+        stateTimer = 0;
+        uploadMenu.classList.remove('is-opening');
+        setState('open');
+      } else if (event.animationName === 'media-upload-menu-out' && state === 'closing') {
+        finishClose();
+      }
+    });
+
+    const mode = ['overseas', 'domestic', 'auto'].includes(handlers.uploadMode)
+      ? handlers.uploadMode : 'auto';
+    for (const value of ['overseas', 'domestic', 'auto']) {
+      const option = button(t('media.uploadMode.' + value), 'media__upload-option',
+        () => {
+          // Let the menu finish fading before the page is repainted for the new route.
+          // 先让菜单完成淡出，再为新线路重绘页面。
+          controller.close(() => handlers.setUploadMode(value));
+        });
+      option.setAttribute('aria-pressed', value === mode ? 'true' : 'false');
+      if (value === mode) {
+        option.classList.add('is-selected');
+      }
+      uploadMenu.append(option);
+    }
+    uploadTrigger.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      controller.toggle();
+    });
+    uploadSettings.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && state !== 'closed') {
+        event.preventDefault();
+        event.stopPropagation();
+        controller.close(() => {
+          if (uploadTrigger.isConnected) {
+            uploadTrigger.focus();
+          }
+        });
+      }
+    });
+    uploadSettings.append(uploadTrigger, uploadMenu);
+    uploadSettings.addEventListener('click', (event) => event.stopPropagation());
     const stop = button(t('media.stop'), '', () => handlers.request('stop'));
     rec.disabled = !live;
     stop.disabled = !(game && game.running);
-    actions.append(rec, stop);
+    primaryGroup.append(uploadSettings, rec, stop);
   } else {
     const clear = button(t('media.clear'), '', () => handlers.request('island-clear'), t('media.clearHint'));
     clear.disabled = !live;
-    actions.append(clear);
+    primaryGroup.append(clear);
   }
-  actions.append(button(t('plugin.openFolder'), '', () => handlers.reveal(null)));
-  actions.append(button(t('media.import'), '', () => handlers.importFile()));
+  actions.append(primaryGroup);
+  const libraryGroup = el('div', 'media__action-group');
+  libraryGroup.append(
+    button(t('plugin.openFolder'), '', () => handlers.reveal(null)),
+    button(t('media.import'), '', () => handlers.importFile())
+  );
   // Only where there are cards to select: on a missing plugin or an empty folder this toggle would
   // open a mode with nothing in it and a bar whose two actions are both dead.
   // 只在有卡可选的地方出现：插件没装或目录空着时，这个开关打开的是一个空模式，条上两个动作都是死的。
@@ -862,8 +1052,9 @@ export function renderMedia(host, kind, data, game, handlers) {
     if (edit.on) {
       editBtn.classList.add('is-on');
     }
-    actions.append(editBtn);
+    libraryGroup.append(editBtn);
   }
+  actions.append(libraryGroup);
   bar.append(actions);
   page.append(bar);
 

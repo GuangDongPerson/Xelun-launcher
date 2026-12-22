@@ -19,16 +19,202 @@ use serde_json::{json, Value};
 
 pub const PLUGIN_ID: &str = "bridgetap-replays";
 pub const WEB_VIEWER: &str = "https://bridgetap.vercel.app/replay";
+pub const DOMESTIC_SITE: &str = "https://bridgetap.bond";
+const DOMESTIC_API: &str = "https://bridgetap.bond/api/replay";
+const DOMESTIC_VIEWER: &str = "https://bridgetap.bond/replay";
+const OVERSEAS_API: &str = "https://bridgetap.vercel.app/api/replay";
+const OVERSEAS_SITE: &str = "https://bridgetap.vercel.app";
+const DOMESTIC_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
+const MAX_RESPONSE_BODY: u64 = 1024 * 1024;
 
 /// Publishing happens only after the user clicks Share online. Never upload during listing.
 pub fn share(file: &str) -> Value {
-    match share_to(file, "https://bridgetap.vercel.app/api/replay") {
-        Ok(url) => {
-            crate::winutil::open_external(&url);
-            json!({ "ok": true, "url": url })
-        }
-        Err(error) => json!({ "ok": false, "code": error.code, "error": error.detail }),
+    share_with_mode(file, "auto", "")
+}
+
+/// Publish through a selected route. `auto` tries the overseas endpoint first and falls back to
+/// the domestic endpoint only when the failure is plausibly route or service availability.
+///
+/// A CAPTCHA response is returned as structured data for the renderer. It includes the original
+/// domestic verification page URL and the selected route so the UI can show the page and let the
+/// user explicitly retry once verification is complete.
+pub fn share_with_mode(file: &str, mode: &str, cookie: &str) -> Value {
+    let mode = UploadMode::parse(mode);
+    let bytes = match replay_bytes(file) {
+        Ok(bytes) => bytes,
+        Err(error) => return publish_error_value(error, mode, None),
+    };
+
+    match mode {
+        UploadMode::Overseas => finish_publish(&bytes, Route::Overseas, mode, false, cookie),
+        UploadMode::Domestic => finish_publish(&bytes, Route::Domestic, mode, false, cookie),
+        UploadMode::Auto => match auto_publish(&bytes, cookie) {
+            Ok((url, route, fallback)) => publish_success(url, route, mode, fallback),
+            Err((error, first_error)) => {
+                let route = if first_error.is_some() { Route::Domestic } else { Route::Overseas };
+                let mut value = publish_error_value(error, mode, Some(route));
+                if let Some(overseas_error) = first_error {
+                    value["fallbackTried"] = json!(true);
+                    value["fallbackError"] = json!({
+                        "route": Route::Overseas.name(),
+                        "code": overseas_error.code,
+                        "error": overseas_error.detail
+                    });
+                }
+                value
+            }
+        },
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UploadMode {
+    Overseas,
+    Domestic,
+    Auto,
+}
+
+impl UploadMode {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "overseas" | "international" => UploadMode::Overseas,
+            "domestic" | "china" => UploadMode::Domestic,
+            _ => UploadMode::Auto,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            UploadMode::Overseas => "overseas",
+            UploadMode::Domestic => "domestic",
+            UploadMode::Auto => "auto",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Overseas,
+    Domestic,
+}
+
+impl Route {
+    fn name(self) -> &'static str {
+        match self {
+            Route::Overseas => "overseas",
+            Route::Domestic => "domestic",
+        }
+    }
+
+    fn endpoint(self) -> &'static str {
+        match self {
+            Route::Overseas => OVERSEAS_API,
+            Route::Domestic => DOMESTIC_API,
+        }
+    }
+
+    fn site(self) -> &'static str {
+        match self {
+            Route::Overseas => OVERSEAS_SITE,
+            Route::Domestic => DOMESTIC_SITE,
+        }
+    }
+
+    fn viewer(self) -> &'static str {
+        match self {
+            Route::Overseas => WEB_VIEWER,
+            Route::Domestic => DOMESTIC_VIEWER,
+        }
+    }
+
+    fn user_agent(self) -> &'static str {
+        match self {
+            Route::Overseas => "BridgeTap-Launcher",
+            // The domestic edge is fronted by Alibaba Cloud's anti-bot layer. A browser-shaped UA
+            // avoids classifying a plain Rust HTTP client as an unsupported automation client.
+            Route::Domestic => DOMESTIC_USER_AGENT,
+        }
+    }
+}
+
+/// Combine cookies written by the embedded verification page with cookies that came back on the
+/// challenged response. WebView2 values win when both carry the same name because the page may have
+/// refreshed `acw_tc` while solving the challenge; the response cookies fill in values the page did
+/// not copy into its own jar.
+pub fn merge_cookie_header(webview_cookies: &[(String, String)], supplied: &str) -> String {
+    let mut merged: Vec<(String, String)> = Vec::new();
+    let mut push = |name: &str, value: &str| {
+        let name = name.trim();
+        let value = value.trim();
+        if name.is_empty() || merged.iter().any(|(existing, _)| existing == name) {
+            return;
+        }
+        merged.push((name.to_string(), value.to_string()));
+    };
+
+    for (name, value) in webview_cookies {
+        push(name, value);
+    }
+    for part in supplied.split(';') {
+        if let Some((name, value)) = part.split_once('=') {
+            push(name, value);
+        }
+    }
+    merged
+        .into_iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn finish_publish(bytes: &[u8], route: Route, mode: UploadMode, fallback: bool, cookie: &str) -> Value {
+    match publish_route(bytes, route, cookie) {
+        Ok(url) => publish_success(url, route, mode, fallback),
+        Err(error) => publish_error_value(error, mode, Some(route)),
+    }
+}
+
+fn publish_success(url: String, route: Route, mode: UploadMode, fallback: bool) -> Value {
+    crate::winutil::open_external(&url);
+    json!({
+        "ok": true,
+        "url": url,
+        "route": route.name(),
+        "mode": mode.name(),
+        "fallbackTried": fallback
+    })
+}
+
+fn publish_error_value(error: PublishError, mode: UploadMode, route: Option<Route>) -> Value {
+    let mut result = json!({
+        "ok": false,
+        "code": error.code,
+        "error": error.detail,
+        "mode": mode.name()
+    });
+    if let Some(route) = route {
+        result["route"] = json!(route.name());
+    }
+    if error.code == "verification-required" {
+        result["verificationUrl"] = json!(route.unwrap_or(Route::Domestic).site());
+        result["retryMode"] = json!(Route::Domestic.name());
+        result["canRetry"] = json!(true);
+        if !error.verification_cookies.is_empty() {
+            result["verificationCookies"] = json!(error.verification_cookies);
+        }
+    }
+    result
+}
+
+fn replay_bytes(file: &str) -> Result<Vec<u8>, PublishError> {
+    let path = resolve(Kind::Replay, file).map_err(|detail| PublishError::new("invalid-file", detail))?;
+    let size = fs::metadata(&path)
+        .map_err(|error| PublishError::new("missing", error.to_string()))?
+        .len();
+    if size > 4 * 1024 * 1024 {
+        return Err(PublishError::new("too-large", "Published replays must be 4 MiB or smaller."));
+    }
+    fs::read(&path).map_err(|error| PublishError::new("missing", error.to_string()))
 }
 
 /// A publish failure: a stable code the UI can translate, plus the detail for the log and for
@@ -44,14 +230,28 @@ pub fn share(file: &str) -> Value {
 /// <p>这个码不是装饰。第一版只回一个英文字符串，于是在中文界面上一次网络失败读作
 /// `失败：Could not publish replay: … Connect error: connection timed out`——一句用户既无从下手、
 /// 又用他未必读得懂的语言写的话，说的还是它自己没点明的成因。有了码，界面才能说清该检查什么。
+#[derive(Debug)]
 pub struct PublishError {
     pub code: &'static str,
     pub detail: String,
+    verification_cookies: Vec<String>,
 }
 
 impl PublishError {
     fn new(code: &'static str, detail: impl Into<String>) -> Self {
-        PublishError { code, detail: detail.into() }
+        PublishError {
+            code,
+            detail: detail.into(),
+            verification_cookies: Vec::new(),
+        }
+    }
+
+    fn verification() -> Self {
+        PublishError {
+            code: "verification-required",
+            detail: "The domestic upload service requires human verification. Complete the original verification page, then retry.".to_string(),
+            verification_cookies: Vec::new(),
+        }
     }
 }
 
@@ -87,19 +287,31 @@ fn transport_code(error: &ureq::Error) -> &'static str {
     }
 }
 
-fn share_to(file: &str, endpoint: &str) -> Result<String, PublishError> {
-    let path = resolve(Kind::Replay, file).map_err(|detail| PublishError::new("invalid-file", detail))?;
-    let size = fs::metadata(&path)
-        .map_err(|error| PublishError::new("missing", error.to_string()))?
-        .len();
-    if size > 4 * 1024 * 1024 {
-        return Err(PublishError::new("too-large", "Published replays must be 4 MiB or smaller."));
-    }
-    let bytes = fs::read(&path).map_err(|error| PublishError::new("missing", error.to_string()))?;
-    publish(&bytes, endpoint)
+fn publish_route(bytes: &[u8], route: Route, cookie: &str) -> Result<String, PublishError> {
+    publish(bytes, route.endpoint(), route.viewer(), route, cookie)
 }
 
-fn publish(bytes: &[u8], endpoint: &str) -> Result<String, PublishError> {
+fn auto_publish(bytes: &[u8], cookie: &str) -> Result<(String, Route, bool), (PublishError, Option<PublishError>)> {
+    auto_publish_with(|route| publish_route(bytes, route, cookie))
+}
+
+fn auto_publish_with<F>(
+    mut upload: F,
+) -> Result<(String, Route, bool), (PublishError, Option<PublishError>)>
+where
+    F: FnMut(Route) -> Result<String, PublishError>,
+{
+    match upload(Route::Overseas) {
+        Ok(url) => Ok((url, Route::Overseas, false)),
+        Err(overseas_error) if should_fallback(&overseas_error) => match upload(Route::Domestic) {
+            Ok(url) => Ok((url, Route::Domestic, true)),
+            Err(domestic_error) => Err((domestic_error, Some(overseas_error))),
+        },
+        Err(error) => Err((error, None)),
+    }
+}
+
+fn publish(bytes: &[u8], endpoint: &str, viewer: &str, route: Route, cookie: &str) -> Result<String, PublishError> {
     // The connect budget is larger than before, and larger than the other two call sites: this is the
     // only request that has to establish a proxy tunnel before TLS even starts, and a 4 MiB body can
     // take a while on a slow uplink. The old 10 s / 30 s pair was measured against a direct connection
@@ -111,25 +323,70 @@ fn publish(bytes: &[u8], endpoint: &str) -> Result<String, PublishError> {
         &crate::net::host_of(endpoint),
         std::time::Duration::from_secs(20),
         std::time::Duration::from_secs(120),
-        "BridgeTap-Launcher",
+        route.user_agent(),
     );
-    let response = agent.post(endpoint).set("Content-Type", "application/octet-stream").send_bytes(bytes);
-    let response = match response {
+    let request = agent
+        .post(endpoint)
+        .set("Accept", "application/json")
+        .set("Content-Type", "application/octet-stream");
+    let request = if route == Route::Domestic && !cookie.trim().is_empty() {
+        request.set("Cookie", cookie)
+    } else {
+        request
+    };
+    let response = match request.send_bytes(bytes) {
         Ok(response) => response,
-        Err(ureq::Error::Status(status, response)) => {
-            let detail = response.into_json::<Value>().ok().and_then(|v| v["error"].as_str().map(str::to_string));
-            return Err(PublishError::new(
-                status_code(status),
-                detail.unwrap_or_else(|| format!("Publishing failed (HTTP {status}).")),
-            ));
-        }
+        Err(ureq::Error::Status(_, response)) => response,
         Err(error) => {
             let code = transport_code(&error);
             return Err(PublishError::new(code, format!("Could not publish replay: {error}")));
         }
     };
-    let data: Value = response
-        .into_json()
+    let status = response.status();
+    let content_type = response.header("Content-Type").unwrap_or("").to_ascii_lowercase();
+    let headers = response_headers(&response);
+    let body = read_response_body(response);
+    // Alibaba Cloud may return its challenge as HTTP 403, but it also serves the same HTML document
+    // with HTTP 200. Inspect the body for every status before treating a 2xx response as API JSON.
+    // 阿里云可能以 403 返回挑战，也可能用 200 返回同一份 HTML 挑战页。因此所有状态都先检查正文，
+    // 不能把 2xx 直接当接口 JSON 解析。
+    if is_captcha_response(status, &content_type, &headers, &body) {
+        let mut error = PublishError::verification();
+        error.verification_cookies = headers
+            .iter()
+            .filter(|(name, _)| name == "set-cookie")
+            .filter_map(|(_, value)| value.split(';').next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect();
+        return Err(error);
+    }
+    // A successful upload API always answers JSON. A 2xx HTML page is therefore an edge/proxy
+    // block page: on the domestic route it is the verification gate, while on the overseas route
+    // it means that route cannot serve the request and automatic mode should try domestic.
+    // 上传接口成功时一定返回 JSON。2xx + HTML 实际是边缘站或代理的拦截页：国内线路按验证处理，
+    // 海外线路则视为该线路不可用，让自动模式切到国内。
+    if (200..300).contains(&status) && looks_like_html(&content_type, &body) {
+        if route == Route::Domestic {
+            return Err(PublishError::verification());
+        }
+        return Err(PublishError::new(
+            "http",
+            "The overseas upload endpoint returned an HTML page instead of JSON.",
+        ));
+    }
+    if status >= 400 {
+        let detail = serde_json::from_str::<Value>(&body).ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string));
+        let (code, fallback_detail) = if matches!(status, 404 | 405 | 501) && route == Route::Domestic {
+            ("route-unavailable", format!("Domestic upload API is unavailable (HTTP {status})."))
+        } else {
+            (status_code(status), format!("Publishing failed (HTTP {status})."))
+        };
+        return Err(PublishError::new(code, detail.unwrap_or(fallback_detail)));
+    }
+    let data: Value = serde_json::from_str(&body)
         .map_err(|_| PublishError::new("bad-response", "Invalid publishing response"))?;
     let id = data["id"].as_str().unwrap_or("");
     if id.len() != 36 || !id.bytes().enumerate().all(|(i, c)| {
@@ -140,7 +397,73 @@ fn publish(bytes: &[u8], endpoint: &str) -> Result<String, PublishError> {
             "The publishing service returned an invalid replay link.",
         ));
     }
-    Ok(format!("{WEB_VIEWER}/{id}"))
+    Ok(format!("{viewer}/{id}"))
+}
+
+fn response_headers(response: &ureq::Response) -> Vec<(String, String)> {
+    let mut names = Vec::new();
+    for name in response.headers_names() {
+        let lower = name.to_ascii_lowercase();
+        if !names.contains(&lower) {
+            names.push(lower);
+        }
+    }
+    names
+        .into_iter()
+        .flat_map(|name| {
+            response
+                .all(&name)
+                .into_iter()
+                .map(move |value| (name.to_ascii_lowercase(), value.to_string()))
+        })
+        .collect()
+}
+
+fn read_response_body(response: ureq::Response) -> String {
+    let mut bytes = Vec::new();
+    let _ = response
+        .into_reader()
+        .take(MAX_RESPONSE_BODY)
+        .read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn is_captcha_response(status: u16, content_type: &str, headers: &[(String, String)], body: &str) -> bool {
+    let haystack = format!("{} {}", content_type, body).to_ascii_lowercase();
+    let challenge_header = headers.iter().any(|(name, value)| {
+        let name = name.to_ascii_lowercase();
+        let value = value.to_ascii_lowercase();
+        name == "x-captcha" || name == "x-aliyun-challenge"
+            || name == "set-cookie" && value.contains("acw_sec")
+    });
+    // Alibaba Cloud sometimes returns the JS challenge with HTTP 200 and an HTML body rather than
+    // 403. Treat known challenge HTML as verification regardless of status, while XML/JSON errors
+    // (such as OSS AccessForbidden/MethodNotAllowed) stay ordinary API failures.
+    // 阿里云有时以 HTTP 200 + HTML 返回 JS 挑战而不是 403。已知挑战 HTML 不管状态码都按验证对待，
+    // XML/JSON 错误（例如 OSS 的 AccessForbidden/MethodNotAllowed）仍按普通接口失败处理。
+    let html = looks_like_html(content_type, body);
+    let known_status = status == 403 || status == 429 || status == 503;
+    challenge_header
+        || (html
+            && (known_status
+                || ["captcha", "human verification", "security check", "acw_sc__v2", "acw-verify",
+                    "人机验证", "验证码", "滑块"]
+                    .iter().any(|needle| haystack.contains(needle))))
+}
+
+fn looks_like_html(content_type: &str, body: &str) -> bool {
+    let prefix = body.trim_start().get(..256).unwrap_or(body).to_ascii_lowercase();
+    content_type.to_ascii_lowercase().contains("text/html")
+        || prefix.contains("<html")
+        || prefix.contains("<!doctype html")
+}
+
+fn should_fallback(error: &PublishError) -> bool {
+    matches!(
+        error.code,
+        "dns" | "connect" | "timeout" | "network" | "proxy" | "http-auth"
+            | "http-busy" | "http-server" | "http" | "verification-required" | "route-unavailable"
+    )
 }
 
 /// An HTTP status as a code the UI has wording for: the body's own message when it gave one, `http`
@@ -692,13 +1015,173 @@ mod tests {
                 let mut payload = [0u8; 4]; socket.read_exact(&mut payload).unwrap(); assert_eq!(&payload, b"test");
                 write!(socket, "HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             });
-            let result = publish(b"test", &endpoint);
+            let result = publish(
+                b"test",
+                &endpoint,
+                "https://bridgetap.vercel.app/replay",
+                Route::Overseas,
+                "",
+            );
             // The detail is what the old test compared against, and it is still what the log gets;
             // the code is the new part, and it is checked where the server's status is what decides it.
             // 细节仍是旧测试比对的东西，也是日志里那一份；码是新增的部分，在"由服务端状态决定"的地方单独断言。
             assert_eq!(result.unwrap_or_else(|error| error.detail), expected);
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn auto_mode_uses_overseas_first_and_retries_domestic_on_route_failure() {
+        let mut attempted = Vec::new();
+        let result = auto_publish_with(|route| {
+            attempted.push(route);
+            match route {
+                Route::Overseas => Err(PublishError::new("timeout", "timed out")),
+                Route::Domestic => Ok("https://bridgetap.bond/replay/11111111-2222-4333-a444-555555555555".into()),
+            }
+        }).unwrap();
+        assert_eq!(attempted, vec![Route::Overseas, Route::Domestic]);
+        assert_eq!(result.1, Route::Domestic);
+        assert!(result.2);
+    }
+
+    #[test]
+    fn auto_mode_keeps_first_error_when_fallback_is_not_needed() {
+        let mut attempted = Vec::new();
+        let result = auto_publish_with(|route| {
+            attempted.push(route);
+            Err(PublishError::new("bad-response", "invalid server response"))
+        }).unwrap_err();
+        assert_eq!(attempted, vec![Route::Overseas]);
+        assert_eq!(result.0.code, "bad-response");
+        assert!(result.1.is_none());
+    }
+
+    #[test]
+    fn alibaba_access_denied_cors_xml_is_not_misreported_as_human_verification() {
+        let headers = vec![(
+            "set-cookie".to_string(),
+            "acw_tc=sample; path=/; HttpOnly".to_string(),
+        )];
+        let body = "<Error><Code>AccessForbidden</Code><Message>CORSResponse</Message></Error>";
+        assert!(!is_captcha_response(403, "application/xml", &headers, body));
+        assert!(is_captcha_response(
+            403,
+            "text/html; charset=utf-8",
+            &[],
+            "<html><title>Human verification</title><div class=captcha></div></html>"
+        ));
+        assert!(is_captcha_response(
+            200,
+            "text/html; charset=utf-8",
+            &[],
+            "<!doctype html><html><script>var arg1='x'; var acw_sc__v2='y';</script></html>"
+        ));
+        assert!(!is_captcha_response(
+            200,
+            "application/json",
+            &[],
+            "{\"ok\":true}"
+        ));
+    }
+
+    #[test]
+    fn domestic_200_html_challenge_is_returned_for_verification() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/api/replay", listener.local_addr().unwrap());
+        let page = "<!doctype html><html><head><title>Security check</title></head><body><script>var acw_sc__v2='challenge';</script></body></html>";
+        let page_for_server = page.to_string();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.contains(&format!("user-agent: {}", DOMESTIC_USER_AGENT.to_ascii_lowercase())));
+            let mut payload = [0u8; 4];
+            socket.read_exact(&mut payload).unwrap();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nSet-Cookie: acw_tc=seed; Path=/; HttpOnly\r\nSet-Cookie: acw_sc__v2=challenge; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                page_for_server.len(),
+                page_for_server
+            ).unwrap();
+        });
+
+        let error = publish(
+            b"test",
+            &endpoint,
+            "https://bridgetap.bond/replay",
+            Route::Domestic,
+            "",
+        ).unwrap_err();
+        assert_eq!(error.code, "verification-required");
+        assert_eq!(
+            error.verification_cookies,
+            vec!["acw_tc=seed", "acw_sc__v2=challenge"]
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn verification_cookies_from_webview_and_seed_are_merged() {
+        let merged = merge_cookie_header(
+            &[("acw_tc".to_string(), "fresh".to_string())],
+            "acw_tc=seed; acw_sc__v2=solved; malformed",
+        );
+        assert_eq!(merged, "acw_tc=fresh; acw_sc__v2=solved");
+    }
+
+    #[test]
+    fn verification_result_contains_retry_contract() {
+        let mut error = PublishError::verification();
+        error.verification_cookies = vec!["acw_tc=seed".to_string()];
+        let value = publish_error_value(error, UploadMode::Domestic, Some(Route::Domestic));
+        assert_eq!(value["code"], json!("verification-required"));
+        assert_eq!(value["verificationUrl"], json!(DOMESTIC_SITE));
+        assert_eq!(value["retryMode"], json!("domestic"));
+        assert_eq!(value["verificationCookies"], json!(["acw_tc=seed"]));
+        assert_eq!(value["canRetry"], json!(true));
+    }
+
+    #[test]
+    fn domestic_oss_method_not_allowed_is_reported_as_unavailable_route() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/api/replay", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.contains("user-agent:"));
+            assert!(request.contains(&format!("user-agent: {}", DOMESTIC_USER_AGENT.to_ascii_lowercase())));
+            let mut payload = [0u8; 4];
+            socket.read_exact(&mut payload).unwrap();
+            assert_eq!(&payload, b"test");
+            let body = "<Error><Code>MethodNotAllowed</Code></Error>";
+            write!(socket, "HTTP/1.1 405 Not Allowed\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        });
+        let error = publish(
+            b"test",
+            &endpoint,
+            "https://bridgetap.bond/replay",
+            Route::Domestic,
+            "",
+        ).unwrap_err();
+        assert_eq!(error.code, "route-unavailable");
+        server.join().unwrap();
     }
 
     /// A bulk delete answers per file: what went, what stayed, and why.

@@ -107,7 +107,22 @@
 
   var bridge = {
     info: function () { return send('app:info'); },
+    clientSession: function () { return send('client:session'); },
+    selectClientAccount: function (accountId) { return send('client:select-account', [accountId]); },
+    clientSetup: function (forceRescan) { return send('client:setup', [forceRescan === true]); },
+    selectLaunchTarget: function (target) { return send('client:select-target', [target]); },
+    replaceClientPath: function () { return send('client:replace-path'); },
+    launchSelectedClient: function () { return send('client:launch-selected'); },
+    launchClient: function (target) { return send('client:launch', [target]); },
+    launchServer: function (address) { return send('client:launch-server', [address]); },
+    onClientLaunchProgress: function (handler) { return on('client-launch:progress', handler); },
+    serverList: function () { return send('servers:saved'); },
+    probeServer: function (index) { return send('servers:probe', [index]); },
+    playtime: function () { return send('playtime:read'); },
     setTheme: function (mode) { return send('theme:set', [mode]); },
+    setThemeCustomBase: function (base) { return send('theme:set-custom-base', [base]); },
+    pickThemeBackground: function () { return send('theme:pick-background'); },
+    clearThemeBackground: function () { return send('theme:clear-background'); },
     readSettings: function (target) { return send('settings:read', [target]); },
     writeModSettings: function (patch, target) { return send('settings:write-mod', [patch, target]); },
     writeAppSettings: function (patch) { return send('settings:write-app', [patch]); },
@@ -173,7 +188,7 @@
       reveal: function (kind, file) { return send('media:reveal', [kind, file || '']); },
       // Uploads the file and returns the public link; the host opens it in the browser.
       // 上传文件并返回公开链接；由宿主在浏览器里打开。
-      share: function (file) { return send('media:share', [file]); },
+      share: function (file, mode, cookie) { return send('media:share', [file, mode || 'auto', cookie || '']); },
       webViewer: function (file) { return send('media:web-viewer', [file]); },
       request: function (command) { return send('media:request', [command]); },
       game: function () { return send('media:game'); }
@@ -189,10 +204,13 @@
     raiseWindow: function () { return send('window:raise'); },
     onWindowOpacityReset: function (handler) { return on('window:opacity-reset', handler); },
     onWindowState: function (handler) { return on('window:state', handler); },
+    onPlaytime: function (handler) { return on('playtime:changed', handler); },
 
     listLocales: function () { return send('i18n:index'); },
     loadLocale: function (code) { return send('i18n:load', [code]); },
-    exportLogs: function () { return send('log:export'); },
+    exportLogs: function (includeSensitive) {
+      return send('log:export', [includeSensitive === true]);
+    },
     uninstall: function (options) { return send('app:uninstall', [options]); },
 
     update: {

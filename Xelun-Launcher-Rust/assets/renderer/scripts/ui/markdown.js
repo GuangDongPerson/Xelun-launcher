@@ -17,8 +17,8 @@
  * </ol>
  *
  * <p>Supported: ATX headings, fenced code, unordered and ordered lists (one level of nesting is
- * flattened rather than dropped), blockquotes, horizontal rules, paragraphs, and inline bold, italic,
- * code, strikethrough and links.
+ * flattened rather than dropped), pipe tables, blockquotes, horizontal rules, paragraphs, and inline
+ * bold, italic, code, strikethrough and links.
  *
  * 更新说明用的小型 Markdown 渲染器。
  *
@@ -35,8 +35,8 @@
  *     `javascript:` 与 `data:` 降级成纯文本。</li>
  * </ol>
  *
- * <p>支持：ATX 标题、围栏代码、无序与有序列表（一层嵌套被摊平而不是丢掉）、引用、分隔线、段落，以及
- * 行内的粗体、斜体、代码、删除线与链接。
+ * <p>支持：ATX 标题、围栏代码、无序与有序列表（一层嵌套被摊平而不是丢掉）、管道表格、引用、分隔线、
+ * 段落，以及行内的粗体、斜体、代码、删除线与链接。
  */
 
 const ESCAPES = {
@@ -119,6 +119,40 @@ const RE = {
   ordered: /^(\s*)(\d{1,9})[.)]\s+(.*)$/
 };
 
+function tableCells(line) {
+  let text = String(line).trim();
+  if (text.startsWith('|')) {
+    text = text.slice(1);
+  }
+  if (text.endsWith('|')) {
+    text = text.slice(0, -1);
+  }
+  return text.split('|').map((cell) => cell.trim());
+}
+
+function tableAlignments(line) {
+  if (!String(line).includes('|')) {
+    return null;
+  }
+  const cells = tableCells(line);
+  if (!cells.length || !cells.every((cell) => /^:?-{3,}:?$/.test(cell))) {
+    return null;
+  }
+  return cells.map((cell) => {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) {
+      return 'md-align-center';
+    }
+    return right ? 'md-align-right' : '';
+  });
+}
+
+function tableCell(tag, value, alignment) {
+  const cls = alignment ? ` class="${alignment}"` : '';
+  return `<${tag}${cls}>${inline(value || '')}</${tag}>`;
+}
+
 /**
  * Render Markdown to HTML.
  *
@@ -182,6 +216,39 @@ export function renderMarkdown(source) {
       flushAll();
       index += 1;
       continue;
+    }
+
+    if (line.includes('|') && index + 1 < lines.length) {
+      const alignments = tableAlignments(lines[index + 1]);
+      if (alignments) {
+        flushAll();
+        const headers = tableCells(line);
+        const columns = headers.length;
+        const head = headers
+          .map((cell, column) => tableCell('th', cell, alignments[column]))
+          .join('');
+        const rows = [];
+        index += 2;
+        while (index < lines.length && lines[index].trim() && lines[index].includes('|')) {
+          const cells = tableCells(lines[index]).slice(0, columns);
+          while (cells.length < columns) {
+            cells.push('');
+          }
+          rows.push(
+            `<tr>${cells.map((cell, column) => tableCell(
+              'td',
+              cell,
+              alignments[column]
+            )).join('')}</tr>`
+          );
+          index += 1;
+        }
+        out.push(
+          `<div class="md-table-wrap"><table><thead><tr>${head}</tr></thead>`
+          + `<tbody>${rows.join('')}</tbody></table></div>`
+        );
+        continue;
+      }
     }
 
     const rule = line.match(RE.rule);

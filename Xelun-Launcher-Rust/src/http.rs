@@ -28,10 +28,11 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 
 use crate::assets;
+use crate::state::{self, Shared};
 
 /// Start serving. Returns the port and the URL the webview should open.
 /// 启动服务。返回端口与 webview 应该打开的地址。
-pub fn start(token: String) -> std::io::Result<(u16, String)> {
+pub fn start(token: String, app: Shared) -> std::io::Result<(u16, String)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let listen_token = token.clone();
@@ -41,11 +42,12 @@ pub fn start(token: String) -> std::io::Result<(u16, String)> {
             for stream in listener.incoming() {
                 if let Ok(stream) = stream {
                     let token = listen_token.clone();
+                    let app = app.clone();
                     // One short-lived thread per request: the page loads a dozen files once, and
                     // this keeps a slow client from blocking the next one.
                     // 每个请求一个短命线程：页面一次性取十几个文件，这样慢客户端不会挡住下一个。
                     thread::spawn(move || {
-                        let _ = handle(stream, &token);
+                        let _ = handle(stream, &token, &app);
                     });
                 }
             }
@@ -53,7 +55,7 @@ pub fn start(token: String) -> std::io::Result<(u16, String)> {
     Ok((port, format!("http://127.0.0.1:{}/{}/{}", port, token, "index.html")))
 }
 
-fn handle(mut stream: TcpStream, token: &str) -> std::io::Result<()> {
+fn handle(mut stream: TcpStream, token: &str, app: &Shared) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut buffer = [0u8; 8192];
     let read = stream.read(&mut buffer)?;
@@ -81,6 +83,28 @@ fn handle(mut stream: TcpStream, token: &str) -> std::io::Result<()> {
     if relative.is_empty() || relative.contains("..") {
         return respond(&mut stream, 404, "text/plain; charset=utf-8", b"not found");
     }
+
+    // The imported background is the one dynamic same-origin image. Keeping it behind the same
+    // page token avoids putting a file path into CSS and avoids opening a general-purpose file
+    // server. The state lock is released before reading the picture from disk.
+    // 导入的背景图是唯一的同源动态图片。放在同一页面 token 后，既不把文件路径写进 CSS，也不开放
+    // 任意文件服务。读取图片前先释放状态锁。
+    if relative == "theme-background" {
+        let background = {
+            let app = app.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state::theme_background_path(&app).map(|path| {
+                let mime = state::theme_background_mime(&app.theme_background);
+                (path, mime)
+            })
+        };
+        if let Some((path, mime)) = background {
+            if let Ok(bytes) = std::fs::read(path) {
+                return respond(&mut stream, 200, mime, &bytes);
+            }
+        }
+        return respond(&mut stream, 404, "text/plain; charset=utf-8", b"not found");
+    }
+
     // `renderer/…` is addressed as `/…` by the page's relative links, so the prefix is added here.
     // 页面用相对链接把 `renderer/…` 写成 `/…`，所以前缀在这里补上。
     let key = format!("renderer/{}", relative);

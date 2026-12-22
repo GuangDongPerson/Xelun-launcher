@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+        content="default-src 'self'; img-src 'self' data: https://mc-heads.net https://crafthead.net; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src https://bridgetap.bond https://*.aliyun.com https://*.aliyuncs.com" />
   <title>Xelun · 启动器</title>
   <link rel="stylesheet" href="styles/fonts.css" />
   <link rel="stylesheet" href="styles/tokens.css" />
@@ -12,6 +12,9 @@
   <link rel="stylesheet" href="styles/components.css" />
   <link rel="stylesheet" href="styles/onboarding.css" />
   <link rel="stylesheet" href="styles/motion.css" />
+  <link rel="stylesheet" href="styles/button-fx.css" />
+  <link rel="stylesheet" href="styles/client-setup.css" />
+  <link rel="stylesheet" href="styles/glass-cards.css" />
 </head>
 <body data-phase="idle" data-view="devices">
   <div class="shell">
@@ -81,15 +84,58 @@
     <!-- ── Main content · 主内容 ───────────────────────────────────── -->
     <main class="connect">
       <section class="connect__header">
-        <p class="eyebrow" id="pageEyebrow">XELUN · EXTERNAL LAUNCHER</p>
-        <h1 class="headline" id="pageHeadline" data-i18n="view.devices.headline">选择客户端</h1>
-        <p class="subhead" id="pageSubhead" hidden></p>
+        <div class="connect__header-copy">
+          <p class="eyebrow" id="pageEyebrow">XELUN · EXTERNAL LAUNCHER</p>
+          <h1 class="headline" id="pageHeadline" data-i18n="view.devices.headline">选择客户端</h1>
+          <p class="subhead" id="pageSubhead" hidden></p>
+        </div>
+
+        <!-- Device-page header actions. JS shows this block only on the client-selection view. -->
+        <div class="connect__header-actions" id="clientHeaderActions">
+          <div class="client-launch" id="clientLaunch">
+            <button class="client-launch__button fx-btn" id="btnClientLaunch" type="button" disabled
+                    data-i18n-aria="clientLaunch.action">
+              <span class="client-launch__spinner" aria-hidden="true"></span>
+              <svg class="client-launch__play" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8.5 6.7 17 12l-8.5 5.3V6.7Z"/>
+              </svg>
+              <span class="client-launch__label" id="clientLaunchLabel" data-i18n="clientLaunch.action"
+                    aria-live="polite" aria-atomic="true">启动客户端</span>
+            </button>
+          </div>
+
+          <div class="account-picker" id="accountPicker">
+            <button class="account-chip" id="accountChip" type="button"
+                    aria-haspopup="menu" aria-expanded="false" aria-controls="accountMenu"
+                    data-i18n-aria="account.menuAria">
+              <span class="account-chip__avatar">
+                <img id="accountAvatar" alt="" draggable="false" hidden />
+                <span class="account-chip__fallback" id="accountAvatarFallback" aria-hidden="true">?</span>
+              </span>
+              <span class="account-chip__copy">
+                <span class="account-chip__name" id="accountName" data-i18n="account.notSignedIn">未登录</span>
+                <span class="account-chip__hint" id="accountStatus" data-i18n="account.hint">当前登录会话</span>
+              </span>
+              <svg class="account-chip__chevron" id="accountChevron" viewBox="0 0 24 24" fill="none"
+                   stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                   stroke-linejoin="round" aria-hidden="true">
+                <path d="m8 10 4 4 4-4"/>
+              </svg>
+            </button>
+            <div class="account-menu" id="accountMenu" role="menu" hidden>
+              <div class="account-menu__title" data-i18n="account.menuLabel">选择启动账号</div>
+              <div class="account-menu__list" id="accountMenuList"></div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="toolbar">
         <div class="segmented" role="tablist" aria-label="视图" data-i18n-aria="tab.aria">
           <span class="segmented__track" aria-hidden="true"></span>
-          <button class="segmented__item is-active" data-view="devices" role="tab" aria-selected="true" data-i18n="tab.devices">设备</button>
+          <button class="segmented__item is-active" data-view="devices" role="tab" aria-selected="true" data-i18n="tab.devices">客户端选择</button>
+          <button class="segmented__item" data-view="client-settings" role="tab" aria-selected="false" data-i18n="tab.clientSettings">客户端设置</button>
           <button class="segmented__item" data-view="log" role="tab" aria-selected="false" data-i18n="tab.log">运行日志</button>
           <button class="segmented__item" data-view="plugins" role="tab" aria-selected="false" data-i18n="tab.plugins">插件</button>
           <button class="segmented__item" data-view="replays" role="tab" aria-selected="false" data-i18n="tab.replays">回放</button>
@@ -139,6 +185,53 @@
             <p class="empty__title" data-i18n="empty.title">没有发现正在运行的客户端</p>
             <p class="empty__desc" data-i18n="empty.desc">先打开 Lunar 或 Badlion，进到主菜单后等 30 秒再扫描。</p>
           </div>
+        </div>
+
+        <!-- Client launch settings · 客户端设置：启动目标与游玩时间 -->
+        <div class="view view--client-settings view--scrollfade" id="viewClientSettings">
+          <section class="client-setup" id="clientSetup">
+            <div class="client-setup__head">
+              <div>
+                <h2 class="client-setup__title" data-i18n="clientSetup.title">选择要启动的客户端</h2>
+                <p class="client-setup__hint" data-i18n="clientSetup.hint">右上角“启动客户端”将启动这里选中的客户端。</p>
+              </div>
+              <button class="ghost ghost--tiny" id="btnClientRescan" type="button" data-i18n="clientSetup.rescan">重新扫描</button>
+            </div>
+            <div class="client-setup__grid" id="clientSetupGrid"></div>
+            <div class="client-setup__empty" id="clientSetupEmpty" hidden>
+              <p data-i18n="clientSetup.empty">未找到可启动的客户端</p>
+            </div>
+            <div class="client-electron-row" id="clientElectronRow">
+              <div class="client-electron-row__copy">
+                <b data-i18n="clientSetup.electronLabel">Lunar Electron 启动器位置</b>
+                <code id="clientElectronPath"></code>
+              </div>
+              <button class="ghost ghost--tiny" id="btnReplaceElectron" type="button" data-i18n="clientSetup.replace">更换位置</button>
+            </div>
+          </section>
+
+          <section class="server-panel" id="serverListPanel" aria-labelledby="serverListTitle">
+            <header class="server-panel__head">
+              <div>
+                <p class="server-panel__eyebrow" data-i18n="servers.eyebrow">SAVED SERVERS</p>
+                <h2 class="server-panel__title" id="serverListTitle" data-i18n="servers.title">服务器列表</h2>
+                <p class="server-panel__hint" data-i18n="servers.doubleClickHint">双击服务器即可快速启动游戏并加入</p>
+              </div>
+              <button class="ghost ghost--tiny" id="serverListRefresh" type="button" data-i18n="servers.refresh">刷新状态</button>
+            </header>
+            <div class="server-panel__body" id="serverListBody"></div>
+          </section>
+
+          <section class="playtime" id="playtimePanel">
+            <div class="playtime__head">
+              <div>
+                <p class="playtime__eyebrow" data-i18n="playtime.eyebrow">PLAYTIME</p>
+                <h2 class="playtime__title" data-i18n="playtime.title">游玩时间</h2>
+              </div>
+              <p class="playtime__today" id="playtimeToday"></p>
+            </div>
+            <div class="playtime__tree" id="playtimeTree" role="img"></div>
+          </section>
         </div>
 
         <!-- Runtime log · 运行日志 -->
@@ -269,6 +362,10 @@
 
             <!-- Credit for the bundled MiSans: the MiSans licence requires stating that the font is used · 内置 MiSans 的署名：MiSans 许可协议要求注明使用了该字体 -->
             <p class="about-credit" data-about="fontCredit"></p>
+            <nav class="about-legal" data-i18n-aria="legal.nav" aria-label="Legal documents">
+              <button class="about-legal__link" type="button" data-about="terms" data-legal-doc="terms"></button>
+              <button class="about-legal__link" type="button" data-about="privacy" data-legal-doc="privacy"></button>
+            </nav>
           </div>
         </div>
 
@@ -283,7 +380,7 @@
       <!-- Bottom action bar · 底部操作条 -->
       <footer class="connect__footer">
         <div class="actions">
-          <button class="btn btn--primary" id="btnInject" disabled>
+          <button class="btn btn--primary fx-btn" id="btnInject" disabled>
             <span class="btn__glow" aria-hidden="true"></span>
             <span class="btn__spinner" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none">
@@ -307,8 +404,8 @@
       <div class="onboard__foot">
         <div class="onboard__dots" id="onboardDots" aria-hidden="true"></div>
         <div class="onboard__nav">
-          <button class="obtn obtn--ghost" id="onboardBack" type="button">上一步</button>
-          <button class="obtn obtn--primary" id="onboardNext" type="button">
+          <button class="obtn fx-btn fx-btn--row fx-btn--gray" id="onboardBack" type="button">上一步</button>
+          <button class="obtn fx-btn fx-btn--row" id="onboardNext" type="button">
             <span id="onboardNextLabel">继续</span>
           </button>
         </div>
@@ -316,6 +413,38 @@
     </div>
 
     <div class="toasts" id="toasts" aria-live="polite"></div>
+
+    <!-- First-use legal confirmation. The document links open the same Markdown viewer as About. · 首次法律确认；文档入口与关于页共用 Markdown 查看器 -->
+    <div class="modal legal-consent" id="legalConsent" hidden>
+      <div class="modal__scrim"></div>
+      <div class="modal__card legal-consent__card" role="dialog" aria-modal="true" aria-labelledby="legalConsentTitle">
+        <h2 class="modal__title" id="legalConsentTitle" data-i18n="legal.consentTitle"></h2>
+        <p class="modal__body" data-i18n="legal.consentBody"></p>
+        <div class="legal-consent__docs">
+          <button class="legal-consent__doc" type="button" data-i18n="legal.terms" data-legal-doc="terms"></button>
+          <button class="legal-consent__doc" type="button" data-i18n="legal.privacy" data-legal-doc="privacy"></button>
+        </div>
+        <div class="modal__actions">
+          <button class="fx-btn fx-btn--row fx-btn--gray" id="legalConsentReject" type="button" data-i18n="legal.reject"></button>
+          <button class="fx-btn fx-btn--row" id="legalConsentAgree" type="button" data-i18n="legal.agree"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Built-in Markdown reader for the bundled User Agreement and Privacy Policy · 内置用户协议与隐私政策 Markdown 查看器 -->
+    <div class="modal legal-viewer" id="legalViewer" hidden>
+      <div class="modal__scrim" id="legalViewerScrim"></div>
+      <section class="modal__card legal-viewer__card" role="dialog" aria-modal="true" aria-labelledby="legalViewerTitle">
+        <header class="legal-viewer__head">
+          <h2 class="legal-viewer__title" id="legalViewerTitle"></h2>
+          <button class="legal-viewer__close" id="legalViewerClose" type="button" data-i18n-aria="legal.close" aria-label="Close">×</button>
+        </header>
+        <div class="legal-viewer__body legal-doc" id="legalViewerBody" tabindex="0"></div>
+        <div class="legal-viewer__foot">
+          <button class="fx-btn fx-btn--row fx-btn--gray" id="legalViewerDone" type="button" data-i18n="legal.close"></button>
+        </div>
+      </section>
+    </div>
 
     <!-- Custom confirm modal: the scrim has a progressively deepening blur/darken transition · 自绘确认弹窗：遮罩带逐渐加深的模糊/暗化过渡 -->
     <div class="modal" id="confirmModal" hidden>
@@ -328,8 +457,22 @@
           <span id="confirmCheckLabel"></span>
         </label>
         <div class="modal__actions">
-          <button class="modal__btn modal__btn--ghost" id="confirmCancel" type="button"></button>
-          <button class="modal__btn modal__btn--danger" id="confirmOk" type="button"></button>
+          <button class="fx-btn fx-btn--row fx-btn--gray" id="confirmCancel" type="button"></button>
+          <button class="fx-btn fx-btn--row" id="confirmOk" type="button"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Upload verification: the original domestic anti-bot page inside the app, then retry the upload · 上传验证：在应用内展示国内线路的原始人机验证页，完成后重试上传 -->
+    <div class="modal upload-verify" id="uploadVerify" hidden>
+      <div class="modal__scrim" id="uploadVerifyScrim"></div>
+      <div class="modal__card upload-verify__card" role="dialog" aria-modal="true" aria-labelledby="uploadVerifyTitle">
+        <h2 class="modal__title" id="uploadVerifyTitle"></h2>
+        <p class="modal__body" id="uploadVerifyBody"></p>
+        <iframe class="upload-verify__frame" id="uploadVerifyFrame" title="Verification" referrerpolicy="no-referrer"></iframe>
+        <div class="modal__actions">
+          <button class="fx-btn fx-btn--row fx-btn--gray" id="uploadVerifyCancel" type="button"></button>
+          <button class="fx-btn fx-btn--row fx-btn--green" id="uploadVerifyRetry" type="button"></button>
         </div>
       </div>
     </div>
@@ -364,8 +507,8 @@
       </section>
 
       <div class="upd__actions">
-        <button class="upd__btn" id="updCancel" type="button"></button>
-        <button class="upd__btn upd__btn--primary" id="updGo" type="button"></button>
+        <button class="fx-btn fx-btn--row fx-btn--gray" id="updCancel" type="button"></button>
+        <button class="fx-btn fx-btn--row" id="updGo" type="button"></button>
       </div>
     </dialog>
   </div>

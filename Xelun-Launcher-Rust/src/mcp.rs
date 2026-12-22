@@ -218,6 +218,27 @@ pub fn shutdown() {
     }
 }
 
+/// Signal the listener and detach its accept/worker threads for process shutdown.
+///
+/// <p>The normal settings-page stop joins every worker so it can report "stopped" truthfully.
+/// During process exit that join can wait on a keep-alive client after the window has already
+/// disappeared. The OS releases the socket on process termination, so exit only needs to signal
+/// the accept loop and drop its join handle; any worker that finishes can wind down on its own.
+///
+/// 正常从设置页停止时仍会等待所有工作线程退出，才能如实报告“已停止”。进程退出时若继续 join，
+/// 一个 keep-alive 客户端就可能让窗口消失后仍拖延退出。操作系统会在进程结束时释放套接字，所以
+/// 退出路径只需通知 accept 循环并丢弃连接句柄，工作线程能结束就自行结束。
+pub fn shutdown_for_exit() {
+    let mut guard = runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(server) = guard.server.take() {
+        server.inner.stop.store(true, Ordering::SeqCst);
+        drop(server.accept);
+    }
+    if let Some(config) = guard.config.as_mut() {
+        config.enabled = false;
+    }
+}
+
 /// Current listener state, returned to the settings page and diagnostic callers.
 pub fn status() -> Value {
     let guard = runtime().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1749,6 +1770,8 @@ mod tests {
             local: root.join("local"),
             settings: state::default_app_settings(),
             theme: "auto".into(),
+            theme_custom_base: "auto".into(),
+            theme_background: String::new(),
             language: "auto".into(),
             mod_path: None,
             presence_key: "idle".into(),
@@ -1784,7 +1807,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(on_disk["mcpEnabled"], true);
-        assert_eq!(on_disk["schema"], 4);
+        assert_eq!(on_disk["schema"], 5);
 
         let repaired = state::write_app_settings(
             &mut guard,

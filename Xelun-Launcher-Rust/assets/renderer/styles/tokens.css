@@ -280,6 +280,12 @@
   /* ── Easing (MCHOSE .2s ease) · 动效曲线（与 MCHOSE 的 .2s ease 对齐） ── */
   --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
   --ease-spring: cubic-bezier(0.34, 1.32, 0.44, 1);
+  /* Symmetric curve for things on their way out; arrivals keep the long tail of --ease-out.
+   * 对称曲线，给"离开"的那一刻用；"到达"仍然用 --ease-out 那条长尾巴。 */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* Lighter overshoot for small controls (icon lifts, the selection tick): reads as weight, not bounce.
+   * 给小控件的轻度过冲（图标抬起、选中勾）：读起来是分量，不是弹跳。 */
+  --ease-spring-soft: cubic-bezier(0.34, 1.22, 0.44, 1);
   --dur-fast: 140ms;
   --dur-base: 220ms;
   --dur-slow: 460ms;
@@ -511,6 +517,267 @@
 
   --lg-halo-a: rgba(255, 255, 255, 0.05);
   --lg-halo-b: rgba(255, 255, 255, 0.03);
+}
+
+/* ── Extended palettes · 扩展调色板 ─────────────────────────────────────────
+ *
+ * Auto / Light / Dark above are the original monochrome themes and are left untouched. Each
+ * extended palette supplies only primary colour primitives; the shared block below maps them into
+ * the launcher's existing semantic tokens. `data-theme` still carries light/dark, so every legacy
+ * rule that reacts to tone continues to work while `data-palette` adds the hue.
+ *
+ * 上方的自动 / 浅色 / 深色是原版黑白主题，保持不动。每套扩展调色板只提供基础色；下方公共块把它们
+ * 映射到启动器原有的语义令牌。`data-theme` 仍表示浅/深，于是所有按明暗响应的旧规则继续有效，
+ * `data-palette` 再叠加色相。
+ */
+
+[data-palette="mist"] {
+  --pal-bg: #eef2ed;
+  --pal-surface: #f7faf6;
+  --pal-surface-2: #fcfefb;
+  --pal-surface-3: #e3eae3;
+  --pal-deep: #dfe7e0;
+  --pal-text: #24352e;
+  --pal-text-2: #56665e;
+  --pal-text-3: #7e8d86;
+  --pal-primary: #476255;
+  --pal-primary-hover: #3a5247;
+  --pal-on-primary: #f8fbf8;
+  --pal-accent: #a96046;
+  --pal-on-accent: #fff9f5;
+  --pal-danger: #a94f48;
+  --pal-console: #111a18;
+  --pal-console-ink: #d8e5dc;
+  --pal-console-dim: #8da297;
+  --pal-glow-rgb: 184, 111, 82;
+}
+
+[data-palette="tide"] {
+  --pal-bg: #ecf1f5;
+  --pal-surface: #f7fafc;
+  --pal-surface-2: #fcfdfe;
+  --pal-surface-3: #dfe8ee;
+  --pal-deep: #d9e3ea;
+  --pal-text: #1d2a33;
+  --pal-text-2: #52636f;
+  --pal-text-3: #7b8b97;
+  --pal-primary: #46677d;
+  --pal-primary-hover: #39576a;
+  --pal-on-primary: #f7fbfd;
+  --pal-accent: #477687;
+  --pal-on-accent: #f5fbfd;
+  --pal-danger: #a44f59;
+  --pal-console: #101920;
+  --pal-console-ink: #d8e4ed;
+  --pal-console-dim: #8da1af;
+  --pal-glow-rgb: 91, 135, 153;
+}
+
+[data-palette="ember"] {
+  --pal-bg: #1d1916;
+  --pal-surface: #28221d;
+  --pal-surface-2: #302821;
+  --pal-surface-3: #382f27;
+  --pal-deep: #16120f;
+  --pal-text: #f3e9dc;
+  --pal-text-2: #b8a999;
+  --pal-text-3: #817365;
+  --pal-primary: #c6985a;
+  --pal-primary-hover: #d2a569;
+  --pal-on-primary: #211812;
+  --pal-accent: #d9754e;
+  --pal-on-accent: #1a0d09;
+  --pal-danger: #f07c74;
+  --pal-console: #120f0d;
+  --pal-console-ink: #eadbcd;
+  --pal-console-dim: #9c8c7e;
+  --pal-glow-rgb: 217, 117, 78;
+}
+
+[data-palette="neon"] {
+  --pal-bg: #0d0b18;
+  --pal-surface: #171326;
+  --pal-surface-2: #1d1830;
+  --pal-surface-3: #26203b;
+  --pal-deep: #090712;
+  --pal-text: #f4f1ff;
+  --pal-text-2: #aaa4be;
+  --pal-text-3: #716b86;
+  --pal-primary: #7c4dee;
+  --pal-primary-hover: #8b5cf6;
+  --pal-on-primary: #fbf8ff;
+  --pal-accent: #22d3ee;
+  --pal-on-accent: #07151a;
+  --pal-danger: #ff6b86;
+  --pal-console: #080812;
+  --pal-console-ink: #e2def3;
+  --pal-console-dim: #8983a2;
+  --pal-glow-rgb: 34, 211, 238;
+}
+
+[data-palette="terminal"] {
+  --pal-bg: #0c1210;
+  --pal-surface: #131c18;
+  --pal-surface-2: #18241f;
+  --pal-surface-3: #203029;
+  --pal-deep: #080d0b;
+  --pal-text: #d7e7dc;
+  --pal-text-2: #90a699;
+  --pal-text-3: #60746a;
+  --pal-primary: #37b77a;
+  --pal-primary-hover: #45c88a;
+  --pal-on-primary: #07120c;
+  --pal-accent: #d6a84b;
+  --pal-on-accent: #1d1405;
+  --pal-danger: #e36b68;
+  --pal-console: #07100c;
+  --pal-console-ink: #c9dfd0;
+  --pal-console-dim: #759080;
+  --pal-glow-rgb: 55, 183, 122;
+}
+
+[data-palette="aurora"] {
+  --pal-bg: #0b1220;
+  --pal-surface: #121c30;
+  --pal-surface-2: #17243d;
+  --pal-surface-3: #20314f;
+  --pal-deep: #070c17;
+  --pal-text: #edf5ff;
+  --pal-text-2: #93a7c4;
+  --pal-text-3: #607795;
+  --pal-primary: #5bb8d6;
+  --pal-primary-hover: #6ac5e2;
+  --pal-on-primary: #07111c;
+  --pal-accent: #a78bfa;
+  --pal-on-accent: #120b25;
+  --pal-danger: #f07f8e;
+  --pal-console: #070d18;
+  --pal-console-ink: #dbe9f9;
+  --pal-console-dim: #829ab7;
+  --pal-glow-rgb: 91, 184, 214;
+}
+
+:is(
+  [data-palette="mist"],
+  [data-palette="tide"],
+  [data-palette="ember"],
+  [data-palette="neon"],
+  [data-palette="terminal"],
+  [data-palette="aurora"]
+) {
+  --bg-canvas: var(--pal-bg);
+  --bg-segmented: color-mix(in srgb, var(--pal-surface) 58%, var(--pal-deep));
+  --bg-panel: color-mix(in srgb, var(--pal-surface) 88%, transparent);
+  --bg-panel-hover: color-mix(in srgb, var(--pal-surface-2) 96%, transparent);
+  --bg-subtle-fill: color-mix(in srgb, var(--pal-text) 5%, transparent);
+  --border-hairline: color-mix(in srgb, var(--pal-text) 9%, transparent);
+  --border-hover: color-mix(in srgb, var(--pal-text) 18%, transparent);
+  --danger-border: color-mix(in srgb, var(--pal-danger) 42%, transparent);
+  --glass-active-pill: color-mix(in srgb, var(--pal-surface-2) 94%, transparent);
+
+  --text-primary: var(--pal-text);
+  --text-secondary: var(--pal-text-2);
+  --text-muted: var(--pal-text-3);
+
+  --invert-bg: var(--pal-primary);
+  --invert-fg: var(--pal-on-primary);
+  --accent-bg: var(--pal-primary);
+  --accent-bg-hover: var(--pal-primary-hover);
+  --accent-fg: var(--pal-on-primary);
+  --accent: var(--pal-accent);
+  --accent-hover: color-mix(in srgb, var(--pal-accent) 88%, var(--pal-text));
+  --accent-deep: color-mix(in srgb, var(--pal-accent) 72%, #000);
+  --accent-soft: color-mix(in srgb, var(--pal-accent) 13%, transparent);
+  --accent-ring: color-mix(in srgb, var(--pal-accent) 48%, transparent);
+  --on-accent: var(--pal-on-accent);
+
+  --success: var(--pal-primary);
+  --warning: var(--pal-accent);
+  --danger: var(--pal-danger);
+  --violet: var(--pal-accent);
+  --violet-soft: color-mix(in srgb, var(--pal-accent) 13%, transparent);
+
+  --scrollbar-thumb: color-mix(in srgb, var(--pal-text) 18%, transparent);
+  --scrollbar-thumb-hover: color-mix(in srgb, var(--pal-text) 30%, transparent);
+  --bg-2: var(--pal-surface-2);
+  --bg-deep: var(--pal-deep);
+  --surface: var(--pal-surface);
+  --surface-2: var(--pal-surface-2);
+  --surface-3: var(--pal-surface-3);
+  --ink-4: color-mix(in srgb, var(--pal-text) 22%, transparent);
+  --shell-frame: var(--pal-bg);
+
+  --console-bg: var(--pal-console);
+  --console-ink: var(--pal-console-ink);
+  --console-ink-dim: var(--pal-console-dim);
+  --btn-bg: var(--pal-primary);
+  --btn-ink: var(--pal-on-primary);
+  --btn-glow-rgb: var(--pal-glow-rgb);
+  --card-glow: color-mix(in srgb, var(--pal-accent) 7%, transparent);
+  --shadow-card: 0 1px 2px color-mix(in srgb, var(--pal-deep) 18%, transparent),
+    0 18px 40px -30px color-mix(in srgb, var(--pal-deep) 70%, transparent);
+  --shadow-card-hover: 0 2px 6px color-mix(in srgb, var(--pal-deep) 22%, transparent),
+    0 28px 56px -30px color-mix(in srgb, var(--pal-deep) 64%, transparent);
+  --switch-on: var(--pal-primary);
+  --pill-active: var(--glass-active-pill);
+  --lg-halo-a: color-mix(in srgb, var(--pal-accent) 6%, transparent);
+  --lg-halo-b: color-mix(in srgb, var(--pal-primary) 4%, transparent);
+}
+
+:is([data-palette="mist"], [data-palette="tide"]) {
+  color-scheme: light;
+  --inner-rim: inset 0 1px 0 rgba(255, 255, 255, 0.84);
+  --matte-shadow: 0 2px 10px color-mix(in srgb, var(--pal-deep) 32%, transparent);
+  --pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --btn-border: color-mix(in srgb, var(--pal-primary) 82%, transparent);
+  --btn-glow-alpha: 0.42;
+  --btn-halo: color-mix(in srgb, var(--pal-primary) 24%, transparent);
+  --btn-halo-strong: color-mix(in srgb, var(--pal-primary) 34%, transparent);
+  --btn-inner-light: rgba(255, 255, 255, 0.48);
+  --ripple: rgba(255, 255, 255, 0.55);
+  --ripple-dark: color-mix(in srgb, var(--pal-text) 12%, transparent);
+  --btn-shadow: 0 4px 27px 0 color-mix(in srgb, var(--pal-primary) 9%, transparent),
+    inset 0 -1px 4px var(--btn-inner-light), inset 0 -2px 8px var(--btn-inner-light);
+  --btn-shadow-hover: 0 8px 30px -6px var(--btn-halo), 0 0 48px -16px var(--btn-halo),
+    0 0 0 1px var(--btn-border), inset 0 -1px 4px var(--btn-inner-light),
+    inset 0 -2px 8px var(--btn-inner-light);
+  --lg-shade: color-mix(in srgb, var(--pal-text) 5%, transparent);
+  --lg-absorb: color-mix(in srgb, var(--pal-text) 3%, transparent);
+  --lg-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0) 54%);
+  --knob-fill: #ffffff;
+  --knob-face: var(--pal-surface-3);
+}
+
+:is(
+  [data-palette="ember"],
+  [data-palette="neon"],
+  [data-palette="terminal"],
+  [data-palette="aurora"]
+) {
+  color-scheme: dark;
+  --bg-panel: color-mix(in srgb, var(--pal-surface) 78%, transparent);
+  --bg-panel-hover: color-mix(in srgb, var(--pal-surface-2) 90%, transparent);
+  --inner-rim: inset 0 1px 0 color-mix(in srgb, var(--pal-text) 10%, transparent);
+  --matte-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --pill-shadow: 0 1px 3px rgba(0, 0, 0, 0.42);
+  --btn-border: color-mix(in srgb, var(--pal-primary) 78%, transparent);
+  --btn-glow-alpha: 0.52;
+  --btn-halo: color-mix(in srgb, var(--pal-accent) 30%, transparent);
+  --btn-halo-strong: color-mix(in srgb, var(--pal-accent) 40%, transparent);
+  --btn-inner-light: color-mix(in srgb, var(--pal-text) 28%, transparent);
+  --ripple: color-mix(in srgb, var(--pal-deep) 18%, transparent);
+  --ripple-dark: rgba(0, 0, 0, 0.18);
+  --btn-shadow: 0 4px 27px 0 rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 color-mix(in srgb, var(--pal-text) 44%, transparent);
+  --btn-shadow-hover: 0 8px 30px -6px var(--btn-halo), 0 0 48px -16px var(--btn-halo),
+    0 0 0 1px var(--btn-border), inset 0 1px 0 color-mix(in srgb, var(--pal-text) 52%, transparent);
+  --lg-shade: rgba(0, 0, 0, 0.30);
+  --lg-absorb: rgba(0, 0, 0, 0.18);
+  --lg-sheen: linear-gradient(180deg, color-mix(in srgb, var(--pal-text) 7%, transparent) 0%,
+    transparent 46%);
+  --knob-fill: var(--pal-text);
+  --knob-face: var(--pal-surface-3);
 }
 
 /* First-frame fallback: follow the system until JS writes data-theme, avoiding a white or black flash · 首帧兜底：JS 还没写 data-theme 时跟系统走，避免白闪/黑闪 */

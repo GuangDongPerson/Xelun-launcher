@@ -12,16 +12,22 @@
  * 想换一套动效：替换本文件 + motion.js 即可，注入模块一行都不用改。
  */
 
+:root {
+  --motion-blur: blur(5px);
+}
+
 /* ── Keyframes · 关键帧 ─────────────────────────────────── */
 
 @keyframes rise-in {
   from {
     opacity: 0;
     transform: translateY(12px);
+    filter: var(--motion-blur);
   }
   to {
     opacity: 1;
     transform: none;
+    filter: none;
   }
 }
 
@@ -29,21 +35,41 @@
   from {
     opacity: 0;
     transform: translateY(16px) scale(0.985);
+    filter: var(--motion-blur);
   }
   to {
     opacity: 1;
     transform: none;
+    filter: none;
   }
 }
 
-@keyframes view-in {
+/* The window chrome: the title bar settles down from just above, the brand tile pops in a hair
+ * later with a little spring — the same "material arrives" vocabulary as the content below it.
+ * 窗口外框：标题栏从上方一点点落定，品牌方块晚半拍带着一点弹性出现——和下面内容同一套"材质到场"的语汇。 */
+@keyframes title-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(-6px);
+    filter: var(--motion-blur);
   }
   to {
     opacity: 1;
     transform: none;
+    filter: none;
+  }
+}
+
+@keyframes brand-in {
+  from {
+    opacity: 0;
+    transform: scale(0.82) rotate(-6deg);
+    filter: var(--motion-blur);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
   }
 }
 
@@ -87,10 +113,12 @@
   from {
     opacity: 0;
     transform: translateX(16px) scale(0.97);
+    filter: var(--motion-blur);
   }
   to {
     opacity: 1;
     transform: none;
+    filter: none;
   }
 }
 
@@ -98,6 +126,7 @@
   to {
     opacity: 0;
     transform: translateX(12px) scale(0.98);
+    filter: var(--motion-blur);
   }
 }
 
@@ -137,7 +166,86 @@
   }
 }
 
+/* New log line: fades in from the left · 新日志行：左移淡入 */
+@keyframes line-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+    filter: var(--motion-blur);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+/* Spinner arriving in the launch button when a run starts · 启动进行时，转圈图标进入主按钮 */
+@keyframes spinner-in {
+  from {
+    opacity: 0;
+    transform: scale(0.55) rotate(-90deg);
+    filter: var(--motion-blur);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+/* One shallow breath when the run finishes: a scale that says "settled", not a bounce · 结束时轻轻的一口气：说的是"落定"，不是弹跳 */
+@keyframes btn-settle {
+  0% {
+    transform: scale(0.975);
+    filter: var(--motion-blur);
+  }
+  55% {
+    transform: scale(1.012);
+  }
+  100% {
+    transform: none;
+    filter: none;
+  }
+}
+
+/* The plugin drop target settling over the grid · 插件投放区在网格上落定 */
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+    filter: var(--motion-blur);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+/* The window coming back from minimized / tray: it steps forward instead of being cut in · 窗口从最小化 / 托盘回来：是走上前一步，而不是被硬切进来 */
+@keyframes window-reveal {
+  from {
+    opacity: 0.35;
+    transform: scale(0.992);
+    filter: var(--motion-blur);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
 /* ── Entrance: title → toolbar → cards, 70ms apart · 入场：标题 → 工具栏 → 卡片，错开 70ms ── */
+
+body[data-mounted="1"] .titlebar {
+  animation: title-in 420ms var(--ease-out) both;
+}
+
+body[data-mounted="1"] .brand-mark {
+  animation: brand-in 520ms var(--ease-spring) 60ms both;
+}
 
 body[data-mounted="1"] .connect__header {
   animation: rise-in 520ms var(--ease-out) both;
@@ -153,13 +261,169 @@ body[data-mounted="1"] .connect__footer {
   animation-delay: 140ms;
 }
 
-body[data-mounted="1"] .card {
-  animation: card-in 460ms var(--ease-out) both;
+/* The two guide strips are part of the same cascade, just after the cards. `backwards`, not
+ * `both`: the finished animation must let go of `transform`, or the 1px hover lift (below) never
+ * gets a turn.
+ * 两条引导细条也属于同一串入场，排在卡片之后。用 `backwards` 而不是 `both`：播完的动画必须把
+ * `transform` 还回去，否则下面那 1px 的 hover 抬起永远轮不到。 */
+body[data-mounted="1"] .guide__item {
+  animation: rise-in 340ms var(--ease-out) backwards;
+}
+
+body[data-mounted="1"] .guide__item:nth-child(1) {
+  animation-delay: 80ms;
+}
+
+body[data-mounted="1"] .guide__item:nth-child(2) {
+  animation-delay: 130ms;
+}
+
+/*
+ * Cards enter when ui/motion.js marks them `.is-entering`, not on every repaint.
+ *
+ * The old rule was `body[data-mounted="1"] .card { animation: card-in … both }`. Two things were
+ * wrong with it: `both` kept holding the final `transform: none` after the animation ended, so the
+ * hover lift (`translateY(-3px)`) was silently overridden; and every repaint of the grid (which is
+ * what selecting a card does) created new nodes that replayed the whole stagger.
+ *
+ * Now the motion layer only stamps the class when the *list* changed, the fill mode is `backwards`
+ * so the finished animation lets go of `transform`, and the class is removed on animationend.
+ *
+ * 卡片在 ui/motion.js 打上 `.is-entering` 时才入场，而不是每次重绘都入场。
+ *
+ * 旧规则是 `body[data-mounted="1"] .card { animation: card-in … both }`，有两个毛病：`both` 在动画
+ * 结束后继续攥着终态的 `transform: none`，hover 的抬起（`translateY(-3px)`）被悄悄压掉；而且网格每次
+ * 重绘（选中一张卡就会重绘）都会造出新节点、把整串错峰入场重放一遍。
+ *
+ * 现在只有"列表真的变了"时动效层才盖这个 class，填充模式用 `backwards`，播完就把 transform 还回去，
+ * 并在 animationend 摘掉 class。
+ */
+.card.is-entering {
+  animation: card-in 460ms var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 60ms);
+  will-change: transform, opacity;
+}
+
+/* ── View switch: leave quickly, arrive softly · 视图切换：快退慢进 ── */
+
+/*
+ * Views used to change with a keyframe on `.is-active` alone: the outgoing page vanished in one
+ * frame and the new one faded in. With `transition-behavior: allow-discrete` on `display`, both
+ * halves can run as transitions instead — the old view fades out for ~110ms (its display flips to
+ * none only when that transition finishes), while the new one starts 40ms later and settles over
+ * 240–320ms. The grip is a hair of travel + scale, never a slide across the page.
+ *
+ * `--scrollfade` is listed in both transition lists on purpose: a shorthand `transition` here would
+ * otherwise wipe out the 180ms ramp that layout.css gives the bottom fade.
+ *
+ * Motion blur is an independent `filter` transition layered onto the same switch. It follows the
+ * existing timing without changing opacity or transform: the old page blurs during its 110ms exit,
+ * the new page clears during the 320ms transform settle, and the active view returns to
+ * `filter: none` so no blur or filter layer remains at rest.
+ *
+ * `@starting-style` supplies the "before" values for the arrival, so the entering view starts at
+ * opacity 0 / translateY(8px) / scale(0.994) / blur(5px) without needing a class flip in JS.
+ *
+ * 视图以前只靠 `.is-active` 上的一条 keyframe：旧页面一帧内消失，新页面淡入。给 `display` 加上
+ * `transition-behavior: allow-discrete` 之后，进和出两半都能写成过渡——旧视图用约 110ms 淡出（它的
+ * display 要等这条过渡结束才翻成 none），新视图晚 40ms 起步，用 240–320ms 落定。抓地的是极短的位移
+ * 加缩放，绝不横滑整页。
+ *
+ * 两条 transition 列表里都特意写上了 `--scrollfade`：不然这里的 `transition` 简写会把 layout.css
+ * 给底部淡出带的 180ms 渐变一并冲掉。
+ *
+ * 动态模糊是在同一切换上叠加的独立 `filter` 过渡，不改变 `opacity` 或 `transform` 的时长与曲线：
+ * 旧页在 110ms 退场中逐渐模糊，新页在 320ms 缩放落定中恢复清晰，活动页最终回到 `filter: none`，
+ * 静止后不会残留模糊或滤镜合成层。
+ *
+ * `@starting-style` 负责给"到达"一侧提供起始值，新视图便从 opacity 0 / translateY(8px) /
+ * scale(0.994) / blur(5px) 起步，不需要 JS 再翻一次 class。
+ */
+.view {
+  opacity: 0;
+  transform: translateY(8px) scale(0.994);
+  filter: var(--motion-blur);
+  transition:
+    opacity 110ms ease-in,
+    transform 110ms ease-in,
+    filter 110ms ease-in,
+    --scrollfade 180ms ease,
+    display 110ms allow-discrete;
 }
 
 .view.is-active {
-  animation: view-in 260ms var(--ease-out);
+  opacity: 1;
+  transform: none;
+  filter: none;
+  transition:
+    opacity 240ms var(--ease-out) 40ms,
+    transform 320ms var(--ease-out) 40ms,
+    filter 320ms var(--ease-out) 40ms,
+    --scrollfade 180ms ease,
+    display 320ms allow-discrete;
+}
+
+@starting-style {
+  .view.is-active {
+    opacity: 0;
+    transform: translateY(8px) scale(0.994);
+    filter: var(--motion-blur);
+  }
+}
+
+/*
+ * The launch button and account chip share the device-page header. They used to disappear with
+ * one `hidden` flip and reappear with another. Both elements now use the same transition pair:
+ * the outgoing pair fades toward the top, and the incoming pair settles back from below. The
+ * caller removes `hidden` only after the exit has finished, then swaps `is-opening` for the
+ * normal state in one frame so the transition always starts from an explicit visible value.
+ *
+ * 启动按钮和账号卡片共用设备页页头。以前只是来回切 `hidden`，一帧就消失、一帧又出现。
+ * 现在两个元素共用一对过渡：离开时向上淡出，进入时从下方落定。调用方只在退场结束后才移除
+ * `hidden`，再在同一帧把 `is-opening` 换成常态，确保每次过渡都有明确的起始值。
+ */
+.connect__header-actions > * {
+  opacity: 1;
+  transform: none;
+  filter: none;
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 260ms var(--ease-out),
+    filter 260ms var(--ease-out);
+}
+
+.connect__header-actions {
+  /* Right-hand controls use a gentler blur than page-level motion. The variable is inherited by
+   * both wrappers, their inner buttons/chips, and the WAAPI size/identity animations, so every
+   * header state uses the same 2px strength while the rest of the shell keeps its existing blur.
+   *
+   * 右上角控件使用比整页过渡更轻的模糊。变量会传给两个包裹层、内部按钮/卡片以及 WAAPI
+   * 尺寸/身份动画，所以页头各状态统一为 2px，其它界面仍保持原有模糊强度。 */
+  --motion-blur: blur(2px);
+}
+
+.connect__header-actions.is-opening > * {
+  opacity: 0;
+  transform: translateY(5px);
+  filter: var(--motion-blur);
+  transition: none;
+}
+
+.connect__header-actions.is-closing > * {
+  opacity: 0;
+  transform: translateY(-5px);
+  filter: var(--motion-blur);
+  pointer-events: none;
+}
+
+/* While a header control is between two intrinsic sizes, clip its changing content to the
+ * animated pill. The class lives only for the WAAPI duration and is removed before the finished
+ * animation is cancelled, so no overflow or blur rule survives in the resting state.
+ *
+ * 右上角控件在两种固有尺寸之间变化时，把变化中的内容裁进正在伸缩的胶囊。这个类只覆盖 WAAPI
+ * 动画时长，并在取消终态动画前移除，所以静止状态不会残留 overflow 或模糊规则。 */
+.is-size-changing {
+  overflow: clip;
 }
 
 /* ── Runtime states · 运行期状态 ────────────────────────── */
@@ -176,8 +440,23 @@ body[data-phase="injecting"] .card.is-selected .card__glow {
   animation: breathe 1.8s var(--ease-out) infinite;
 }
 
+/* The spinner used to pop from display:none in a single frame; now it scales and turns into place. · 转圈图标以前从 display:none 一帧蹦出来，现在转着、缩放着就位。 */
+body[data-phase="injecting"] .btn__spinner {
+  animation: spinner-in 260ms var(--ease-spring) both;
+}
+
+/* Finished: one settle after the breathing stops · 完成：呼吸停下之后的一下落定 */
+body[data-phase="attached"] .btn--primary:disabled {
+  animation: btn-settle 520ms var(--ease-spring-soft);
+}
+
 .chip--ok .dot {
   animation: breathe 2.6s var(--ease-out) infinite;
+}
+
+/* The empty state appears rather than snapping on when the last client leaves · 最后一个客户端离开时，空状态是"出现"而不是啪一下打开 */
+.empty:not([hidden]) {
+  animation: rise-in 420ms var(--ease-out) both;
 }
 
 .toast {
@@ -193,19 +472,216 @@ body[data-phase="injecting"] .card.is-selected .card__glow {
   animation: line-in 420ms var(--ease-out) both;
 }
 
-@keyframes line-in {
-  from {
+.btn.is-pressed {
+  transform: scale(0.97);
+}
+
+/* Plugin drop target fades/scales in over the grid · 插件投放区带着淡淡的缩放浮现到网格上 */
+.plugins__drop:not([hidden]) {
+  animation: drop-in 220ms var(--ease-out) both;
+}
+
+/* ── Update dialog: the one dialog that is a native <dialog> · 更新弹窗：唯一一个原生 <dialog> ── */
+
+/*
+ * `.upd` never had an entrance. It is a top-layer dialog, so the opening and closing pair is the
+ * `overlay` + `display` discrete-transition recipe the select picker already uses (components.css):
+ *   · closed  → opacity 0 / translateY(10px) / scale(0.985), display none;
+ *   · [open]  → settled, with @starting-style giving the arrival its starting values;
+ *   · closing → the reverse plays because display stays block until the 260ms transition ends.
+ * The scrim dims on the same clock. Width and the notes' max-height are included so opening the
+ * route list widens the dialog and folds the notes instead of jumping.
+ *
+ * `.upd` 一直没有入场。它是 top-layer 的弹窗，所以开关用的是 select 下拉那套
+ * `overlay` + `display` 离散过渡配方（components.css）：
+ *   · 关闭 → opacity 0 / translateY(10px) / scale(0.985)，display none；
+ *   · [open] → 落定态，@starting-style 给到达一侧提供起始值；
+ *   · 关闭途中 → display 要等 260ms 过渡走完才翻成 none，反向过渡因此能跑完。
+ * 遮罩跟着同一个节拍变暗。宽度和说明区的 max-height 也写进来了：展开线路列表时弹窗是变宽、
+ * 说明区是收拢，而不是跳一下。
+ */
+.upd {
+  opacity: 0;
+  transform: translateY(10px) scale(0.985);
+  filter: var(--motion-blur);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 260ms var(--ease-out),
+    filter 260ms var(--ease-out),
+    width 260ms var(--ease-out),
+    overlay 260ms allow-discrete,
+    display 260ms allow-discrete;
+}
+
+.upd[open] {
+  opacity: 1;
+  transform: none;
+  filter: none;
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 320ms var(--ease-spring-soft),
+    filter 320ms var(--ease-out),
+    width 260ms var(--ease-out),
+    overlay 320ms allow-discrete,
+    display 320ms allow-discrete;
+}
+
+@starting-style {
+  .upd[open] {
     opacity: 0;
-    transform: translateX(-6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
+    transform: translateY(10px) scale(0.985);
+    filter: var(--motion-blur);
   }
 }
 
-.btn.is-pressed {
-  transform: scale(0.97);
+.upd::backdrop {
+  background: rgba(0, 0, 0, 0);
+  transition:
+    background-color 220ms ease,
+    overlay 260ms allow-discrete,
+    display 260ms allow-discrete;
+}
+
+.upd[open]::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+@starting-style {
+  .upd[open]::backdrop {
+    background: rgba(0, 0, 0, 0);
+  }
+}
+
+.upd__notes {
+  transition: max-height 280ms var(--ease-out);
+}
+
+/* Progress row and route list arrive once they are unhidden · 进度行与线路列表一取消 hidden 就淡入 */
+.upd__prog:not([hidden]) {
+  animation: rise-in 260ms var(--ease-out) both;
+}
+
+.mirror:not([hidden]) {
+  animation: rise-in 280ms var(--ease-out) both;
+}
+
+/* ── Interaction polish: hover and press feedback · 交互润色：悬停与按压反馈 ── */
+
+/*
+ * Everything below is feedback only: no layout, no colour policy. The base sheets already change
+ * colour on hover; these add the physical half (travel, scale, a spring on the icon) and make sure
+ * every press is answered.
+ *
+ * 下面全是反馈：不动布局，不改配色策略。基础样式表在悬停时已经换色；这里补上"物理"的那一半
+ * （位移、缩放、图标上的弹性），并给每一次按压一个回应。
+ */
+
+/* Ripple inside pills: the circular child paints over the text unless it is pulled behind it.
+ * Each host is a stacking context (components.css), so a negative z-index stays inside the pill.
+ * 胶囊里的涟漪：圆是子节点，不把它压到文字后面就会盖住字。宿主们本身就是层叠上下文
+ * （components.css），负 z-index 仍然被关在胶囊里面。 */
+.segmented__item > .ripple,
+.themebtn > .ripple,
+.ghost > .ripple {
+  z-index: -1;
+}
+
+/* Same for the card: the ripple is appended after the content, so lift the content over it. · 卡片同理：涟漪挂在内容之后，把内容抬到它上面。 */
+.card__head,
+.card__row {
+  position: relative;
+  z-index: 1;
+}
+
+/* Segmented items: a faint tint under the pointer on the ones that are not selected, and a
+ * real spring on the press (the scale existed, the transition for it did not).
+ * 分段项：指针下的未选中项给一层很淡的底色；按压带上真正的弹性（缩放本来就有，过渡没写）。 */
+.segmented__item {
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-spring-soft);
+}
+
+.segmented__item:hover:not(.is-active) {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+/* Device card: the icon lifts a touch with the card; pressing dips it back. The hover lift itself
+ * lives in components.css — it only works now that the entrance animation releases transform.
+ * 设备卡：图标跟着卡片一起微微抬起；按下时轻轻沉回去。抬起本身写在 components.css——入场动画
+ * 不再攥着 transform 之后，它才真的生效。 */
+.card__icon {
+  transition: transform var(--dur-base) var(--ease-spring-soft),
+    box-shadow var(--dur-base) var(--ease-out);
+}
+
+.card:hover:not(.is-disabled) .card__icon {
+  transform: scale(1.05);
+}
+
+.card:active:not(.is-disabled) {
+  transform: translateY(-1px) scale(0.992);
+  transition-duration: var(--dur-fast);
+}
+
+/* Guide strips: they are hints, not controls, so the lift is 1px and the number flips to ink. · 引导条是提示不是控件：抬起只有 1px，序号反过来填成墨色。 */
+.guide__item {
+  transition: border-color var(--dur-base) var(--ease-out), background var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+}
+
+.guide__item:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--glass-inner-highlight), var(--glass-shadow), 0 6px 16px -12px var(--btn-halo);
+}
+
+.guide__index {
+  transition: transform var(--dur-base) var(--ease-spring-soft),
+    background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+}
+
+.guide__item:hover .guide__index {
+  background: var(--accent);
+  color: var(--on-accent);
+  transform: scale(1.06);
+}
+
+/* Plugin / replay tiles: the same lift as a device card, one step smaller (they are denser).
+ * `outline-color` is carried over from `.media__card`, whose transition this rule replaces.
+ * 插件 / 回放格子：和设备卡同样的抬起，小一档（它们更密）。`outline-color` 是从 `.media__card`
+ * 接过来的——这条规则接管了那边的 transition。 */
+.pcard {
+  transition: border-color 140ms ease, transform 180ms var(--ease-out),
+    box-shadow 220ms var(--ease-out), opacity 220ms var(--ease-out), outline-color 150ms ease;
+}
+
+.pcard:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--lg-inner), var(--lg-drop), 0 10px 24px -16px rgba(0, 0, 0, 0.16);
+}
+
+.pcard:active {
+  transform: translateY(0) scale(0.996);
+  transition-duration: var(--dur-fast);
+}
+
+/* Credit links: already lift on hover; now they also give under the finger. · 鸣谢页链接：悬停已经抬起，现在按下去也会陷一下。 */
+.about-link:active {
+  transform: translateY(0) scale(0.94);
+}
+
+/* ── Window reveals itself after minimize / tray · 窗口从最小化 / 托盘回来后重新露面 ──
+ *
+ * scripts/ui/motion.js toggles `body.is-revealing` on `visibilitychange`. The shell (title bar
+ * included) steps forward from 99.2 % and 35 % opacity instead of being cut on screen by the OS.
+ * `animation-fill-mode` is `both` only while the class is up — motion.js removes the class on
+ * animationend, so the finished state leaves no transform behind.
+ *
+ * scripts/ui/motion.js 在 `visibilitychange` 时切换 `body.is-revealing`。整个外壳（含标题栏）从
+ * 99.2% 与 35% 不透明度走上前来，而不是被系统直接切到屏幕上。`both` 只在 class 挂着时有效——
+ * motion.js 在 animationend 时摘掉 class，所以终态不会留下 transform。
+ */
+body.is-revealing .shell {
+  animation: window-reveal 380ms var(--ease-out) both;
 }
 
 /* ── Accessibility: "reduce motion" · 无障碍：跟随系统"减少动态效果" ── */
@@ -215,8 +691,10 @@ body[data-phase="injecting"] .card.is-selected .card__glow {
   *::before,
   *::after {
     animation-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
 }

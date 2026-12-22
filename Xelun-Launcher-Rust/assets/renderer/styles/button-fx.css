@@ -1,0 +1,327 @@
+/*
+ * ButtonFX — adapted from the supplied button interaction reference.
+ *
+ * The launcher already has its own theme resolver, so the reference's `html.dark` selector is
+ * mapped to `[data-theme="dark"]` here. Geometry, state layers and the capsule glow remain the
+ * reference values: 52px capsule, full radius, 58.98×94.09 blurred glow, plus-lighter in light
+ * and multiply in dark, press scale 1.5, disabled .3, busy .62.
+ *
+ * ButtonFX —— 基于提供的按钮交互参照包适配。
+ *
+ * 启动器已有自己的主题解析，因此参照包的 `html.dark` 在这里映射为 `[data-theme="dark"]`。
+ * 几何尺寸、状态层和胶囊光效沿用参照值：52px 胶囊、全圆角、58.98×94.09 模糊光斑，浅色
+ * plus-lighter、深色 multiply，按下光斑放大 1.5，禁用 .3，忙碌 .62。
+ */
+
+.fx-btn {
+  --fx-btn-bg: rgba(0, 0, 0, 0.90);
+  --fx-btn-fg: rgba(255, 255, 255, 0.90);
+  --fx-btn-hover: rgba(255, 255, 255, 0.15);
+  --fx-btn-press: rgba(255, 255, 255, 0.20);
+  --fx-glow: #5a5a5a;
+  --fx-glow-press: #959595;
+  --fx-glow-blend: plus-lighter;
+  --fx-btn-shadow: none;
+
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 52px;
+  padding: 0 20px;
+  margin: 0 0 12px;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-align: center;
+  color: var(--fx-btn-fg);
+  background: var(--fx-btn-bg);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  box-shadow: var(--fx-btn-shadow);
+  cursor: pointer;
+  overflow: hidden;
+  isolation: isolate;
+  transform: translate3d(0, 0, 0) scale(1, 1);
+  transition:
+    transform 0.56s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    opacity 0.2s ease;
+  will-change: transform;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: none;
+}
+
+.fx-btn[hidden] {
+  display: none;
+}
+
+/* The launcher already supplies layout classes. ButtonFX owns the visual capsule, while each
+ * caller keeps its natural width instead of stretching across its container.
+ * 启动器已有布局类。ButtonFX 只接管胶囊外观，各调用方保持自然宽度，不强行铺满容器。 */
+.btn.fx-btn,
+.client-launch__button.fx-btn,
+.obtn.fx-btn {
+  width: auto;
+  margin: 0;
+}
+
+.fx-btn--row {
+  flex: 1 1 0;
+  width: auto;
+  height: 48px;
+  margin: 0;
+  font-size: 15px;
+  letter-spacing: 0.01em;
+}
+
+.fx-btn--gray {
+  --fx-btn-bg: rgba(0, 0, 0, 0.04);
+  --fx-btn-fg: rgba(0, 0, 0, 0.90);
+  --fx-btn-hover: rgba(0, 0, 0, 0.04);
+  --fx-btn-press: rgba(0, 0, 0, 0.07);
+  border-color: rgba(0, 0, 0, 0.07);
+}
+
+.fx-btn--row.fx-btn--gray {
+  --fx-btn-bg: rgba(0, 0, 0, 0.06);
+  --fx-btn-hover: rgba(0, 0, 0, 0.04);
+  --fx-btn-press: rgba(0, 0, 0, 0.08);
+}
+
+.fx-btn--red {
+  --fx-btn-bg: #eb3b2f;
+  --fx-btn-fg: rgba(255, 255, 255, 0.95);
+  --fx-btn-hover: rgba(255, 255, 255, 0.08);
+  --fx-btn-press: rgba(255, 255, 255, 0.10);
+  --fx-glow: #3d1512;
+  --fx-glow-press: #6b2420;
+}
+
+.fx-btn--green {
+  --fx-btn-bg: #00b214;
+  --fx-btn-fg: rgba(255, 255, 255, 0.95);
+  --fx-btn-hover: rgba(255, 255, 255, 0.08);
+  --fx-btn-press: rgba(255, 255, 255, 0.10);
+  --fx-glow: #0a3310;
+  --fx-glow-press: #125a1c;
+}
+
+[data-theme="dark"] .fx-btn {
+  --fx-btn-bg: rgba(255, 255, 255, 0.90);
+  --fx-btn-fg: rgba(0, 0, 0, 0.90);
+  --fx-btn-hover: rgba(0, 0, 0, 0.08);
+  --fx-btn-press: rgba(0, 0, 0, 0.12);
+  --fx-glow: #0a0a0a;
+  --fx-glow-press: #000000;
+  --fx-glow-blend: multiply;
+  --fx-btn-shadow: 0 10px 26px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.50);
+}
+
+[data-theme="dark"] .fx-btn--gray {
+  --fx-btn-bg: rgba(255, 255, 255, 0.07);
+  --fx-btn-fg: rgba(255, 255, 255, 0.92);
+  --fx-btn-hover: rgba(255, 255, 255, 0.16);
+  --fx-btn-press: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+[data-theme="dark"] .fx-btn--row.fx-btn--gray {
+  --fx-btn-bg: rgba(255, 255, 255, 0.10);
+  --fx-btn-hover: rgba(255, 255, 255, 0.16);
+  --fx-btn-press: rgba(255, 255, 255, 0.22);
+}
+
+[data-theme="dark"] .fx-btn--red {
+  --fx-btn-bg: #eb493d;
+  --fx-btn-fg: rgba(255, 255, 255, 0.95);
+  --fx-glow: #0a0a0a;
+  --fx-glow-press: #000000;
+  --fx-glow-blend: multiply;
+}
+
+[data-theme="dark"] .fx-btn--green {
+  --fx-btn-bg: #24b232;
+  --fx-btn-fg: rgba(255, 255, 255, 0.95);
+  --fx-glow: #0a0a0a;
+  --fx-glow-press: #000000;
+  --fx-glow-blend: multiply;
+}
+
+.fx-btn:disabled {
+  opacity: 0.3 !important;
+  pointer-events: none;
+  cursor: default;
+  background: var(--fx-btn-bg) !important;
+  color: var(--fx-btn-fg) !important;
+  box-shadow: var(--fx-btn-shadow) !important;
+}
+
+.fx-btn.is-busy,
+.fx-btn.is-busy:disabled,
+body[data-phase="injecting"] .btn.fx-btn:disabled {
+  opacity: 0.62 !important;
+}
+
+/* Whole-button hover / press layers, independent of the moving glow. · 整片悬停/按下状态层，与跟手光斑分离。 */
+.fx-btn::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  border-radius: inherit;
+  background: var(--fx-btn-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+@media (hover: hover) {
+  .fx-btn:hover::before {
+    opacity: 1;
+  }
+}
+
+.fx-btn.is-press::before {
+  background: var(--fx-btn-press);
+  opacity: 1;
+}
+
+/* Capsule glow: position uses translate, transform only rotates/scales. · 胶囊光斑：位移走 translate，transform 只负责旋转和缩放。 */
+.fx-btn::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: -1;
+  width: 58.98px;
+  height: 94.09px;
+  border-radius: 6px;
+  background: var(--fx-glow);
+  filter: blur(43.834px);
+  mix-blend-mode: var(--fx-glow-blend);
+  opacity: 0;
+  translate: var(--bx, 0px) var(--by, 0px);
+  transform: translate(-50%, -50%) rotate(-30deg) scale(1);
+  transition: transform 180ms ease, background 180ms ease, opacity 100ms ease;
+  will-change: transform;
+  backface-visibility: hidden;
+  pointer-events: none;
+}
+
+.fx-btn.is-glow::after {
+  opacity: 1;
+}
+
+.fx-btn.is-press::after {
+  background: var(--fx-glow-press);
+  transition: transform 180ms ease, background 180ms ease, opacity 0s;
+  transform: translate(-50%, -50%) rotate(-30deg) scale(1.5);
+}
+
+.fx-btn[data-drag] {
+  transition:
+    transform 0.12s cubic-bezier(0.2, 0.75, 0.25, 1),
+    box-shadow 0.18s ease;
+}
+
+.fx-btn[data-moving] {
+  transition: transform 0.10s cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
+/* Restore the launcher's pre-ButtonFX dimensions. ButtonFX still owns colour, radius, glow,
+ * state layers and disabled/busy opacity; only size and text metrics return to the old geometry.
+ * 恢复启动器使用 ButtonFX 之前的尺寸。颜色、圆角、光效、状态层与禁用/忙碌透明度仍由 ButtonFX
+ * 控制，只把尺寸与文字度量恢复为旧值。 */
+.btn.fx-btn {
+  min-width: 232px;
+  height: 48px;
+  padding: 0 34px;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.client-launch__button.fx-btn {
+  height: 38px;
+  padding: 0 13px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.obtn.fx-btn {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 124px;
+  height: 44px;
+  padding: 0 28px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+#confirmCancel,
+#confirmOk,
+#uploadVerifyCancel,
+#uploadVerifyRetry {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 108px;
+  height: 38px;
+  padding: 0 18px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#updCancel,
+#updGo {
+  flex: 0 0 auto;
+  width: 104px;
+  height: 34px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* The reference's whole-button hover state replaces the launcher's older lift/glow effects.
+ * 参照包的整片悬停态替换启动器旧有的上浮/光晕效果。 */
+.btn.btn--primary.fx-btn:hover:not(:disabled),
+.btn.btn--primary.fx-btn:active:not(:disabled),
+.client-launch__button.fx-btn:hover:not(:disabled),
+.client-launch__button.fx-btn:active:not(:disabled) {
+  background: var(--fx-btn-bg);
+  color: var(--fx-btn-fg);
+  box-shadow: var(--fx-btn-shadow);
+  transform: translate3d(0, 0, 0) scale(1, 1);
+}
+
+/* Old inner glow/ripple layers are superseded by ::before/::after. · 旧的内部光斑/涟漪层由 ::before/::after 取代。 */
+.fx-btn > .btn__glow,
+.fx-btn > .ripple {
+  display: none !important;
+}
+
+body[data-phase="injecting"] .btn.btn--primary.fx-btn {
+  animation: none;
+}
+
+.btn.fx-btn .btn__spinner {
+  width: 14px;
+  height: 14px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-btn,
+  .fx-btn::before,
+  .fx-btn::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

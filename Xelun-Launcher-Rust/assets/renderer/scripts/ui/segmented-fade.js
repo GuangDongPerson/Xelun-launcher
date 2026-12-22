@@ -77,8 +77,8 @@ export function setSegmentShown(node, shown, animate = true) {
     const width = node.offsetWidth;
     const pad = parseFloat(getComputedStyle(node).paddingLeft) || 0;
     const animation = node.animate([
-      { width: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0 },
-      { width: width + 'px', paddingLeft: pad + 'px', paddingRight: pad + 'px', opacity: 1 }
+      { width: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0, filter: 'blur(5px)' },
+      { width: width + 'px', paddingLeft: pad + 'px', paddingRight: pad + 'px', opacity: 1, filter: 'none' }
     ], { duration: DURATION, easing: EASING, fill: 'both' });
     return settle(node, animation);
   }
@@ -86,8 +86,8 @@ export function setSegmentShown(node, shown, animate = true) {
   const width = node.offsetWidth;
   const pad = parseFloat(getComputedStyle(node).paddingLeft) || 0;
   const animation = node.animate([
-    { width: width + 'px', paddingLeft: pad + 'px', paddingRight: pad + 'px', opacity: 1 },
-    { width: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0 }
+    { width: width + 'px', paddingLeft: pad + 'px', paddingRight: pad + 'px', opacity: 1, filter: 'none' },
+    { width: '0px', paddingLeft: '0px', paddingRight: '0px', opacity: 0, filter: 'blur(5px)' }
   ], { duration: DURATION, easing: EASING, fill: 'both' });
   // `settle` clears the inline styles, so the attribute lands right after it — in the same task, or
   // the bar would paint one frame of the item at full width before it disappears.

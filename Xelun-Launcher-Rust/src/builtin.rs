@@ -137,6 +137,16 @@ fn cache_matches(dir: &Path, version: &str) -> bool {
     }
 }
 
+/// Whether the jar we installed has exactly the bytes we are about to ship.
+/// Version equality is not enough: a rebuilt built-in can keep the same version string
+/// (the launcher/test builds deliberately do) while its contents change.
+fn same_contents(dir: &Path, shipped: &Path) -> bool {
+    match (plugins::find_jar(dir), fs::read(shipped)) {
+        (Some(installed), Ok(shipped_bytes)) => fs::read(installed).map(|a| a == shipped_bytes).unwrap_or(false),
+        _ => false,
+    }
+}
+
 /// Copy one built-in jar into its plugin folder and write the descriptor copy beside it.
 ///
 /// <p>Every jar in the folder is removed first. The injector takes `*.jar` and uses the first hit, so
@@ -232,6 +242,9 @@ fn install(jar: &Path, dir: &Path, id: &str, raw: &Value) -> Result<(), String> 
         serde_json::to_string_pretty(&Value::Object(state)).unwrap_or_default(),
     )
     .map_err(|error| error.to_string())?;
+    // A built-in copy is not store-managed. This only matters in the rare recovery paths where the
+    // seeder replaces an external jar, but leaving a stale `.store.json` would make the badge lie.
+    plugins::clear_store_source(dir);
     Ok(())
 }
 
@@ -304,7 +317,18 @@ fn seed_at(exe_dir: &Path, root: &Path) -> Value {
             // jar 是我们随包发的那份——但列表显示的是旁边那份描述符副本，它可能还是好几代以前的构建
             // 留下的。版本一致曾在这里结束判断，于是那份旧副本成了永久状态：账本 1.0.0、jar 1.0.0、
             // 界面 2.6.0，而没有任何启动路径去调和这三者。
-            (Some(current), _) if *current == version => {
+             (Some(current), Some(entry))
+                   if *current == version
+                         && entry["version"].as_str() == Some(current.as_str()) => {
+                if !cache_matches(&dir, &version) {
+                    Some("repair")
+                } else if !same_contents(&dir, &jar) {
+                    Some("update")
+                } else {
+                    None
+                }
+             }
+             (Some(current), _) if *current == version => {
                 if cache_matches(&dir, &version) {
                     None
                 } else {
@@ -388,6 +412,18 @@ mod tests {
         zip.start_file("plugin.json", options).unwrap();
         let body = format!("{{\"id\":\"bridgetap\",\"name\":\"BridgeTap\",\"version\":\"{version}\"}}");
         zip.write_all(body.as_bytes()).unwrap();
+        zip.finish().unwrap();
+    }
+
+    fn make_rebuilt_jar(path: &Path, version: &str) {
+        let file = fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("plugin.json", options).unwrap();
+        let body = format!("{{\"id\":\"bridgetap\",\"name\":\"BridgeTap\",\"version\":\"{version}\"}}");
+        zip.write_all(body.as_bytes()).unwrap();
+        zip.start_file("rebuilt.txt", options).unwrap();
+        zip.write_all(b"same version, different content").unwrap();
         zip.finish().unwrap();
     }
 
@@ -475,6 +511,25 @@ mod tests {
             "a repaired install is left alone afterwards"
         );
         assert_eq!(third["kept"].as_array().map(|a| a.len()).unwrap_or(0), 1);
+
+        let _ = fs::remove_dir_all(&exe);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_rebuilt_jar_with_the_same_version_is_replaced() {
+        let exe = scratch("same-version-exe");
+        let root = scratch("same-version-root");
+        let vendor = exe.join("vendor").join("launcher");
+        let jar = vendor.join("bridgetap-agent-1.0.0.jar");
+        fs::create_dir_all(&vendor).unwrap();
+        make_jar(&jar, "1.0.0");
+        assert_eq!(seed_at(&exe, &root)["seeded"][0]["reason"], "first-run");
+
+        make_rebuilt_jar(&jar, "1.0.0");
+        let rebuilt = seed_at(&exe, &root);
+        assert_eq!(rebuilt["seeded"][0]["reason"], "update",
+            "same version number must not hide changed jar contents");
 
         let _ = fs::remove_dir_all(&exe);
         let _ = fs::remove_dir_all(&root);

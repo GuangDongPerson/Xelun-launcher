@@ -49,21 +49,69 @@ fn strings(args: &[Value], index: usize) -> Vec<String> {
 pub fn dispatch(app: &Shared, channel: &str, args: &[Value]) -> Value {
     match channel {
         "app:info" => app_info(app),
+        "client:session" => crate::client_launch::session(),
+        "client:select-account" => crate::client_launch::select_account(&text(args, 0)),
+        "client:setup" => {
+            let local = app.lock().unwrap().local.clone();
+            let force = arg(args, 0).as_bool() == Some(true);
+            crate::client_launch::client_setup(&local, force)
+        }
+        "client:select-target" => {
+            let local = app.lock().unwrap().local.clone();
+            crate::client_launch::select_launch_target(&local, &text(args, 0))
+        }
+        "client:replace-path" => {
+            let local = app.lock().unwrap().local.clone();
+            match crate::winutil::pick_file(
+                crate::main_window(),
+                "选择 Lunar Electron",
+                "Lunar Client 可执行文件",
+                "exe",
+            ) {
+                None => json!({ "cancelled": true }),
+                Some(path) => crate::client_launch::set_lunar_electron_path(&local, &path),
+            }
+        }
+        "playtime:read" => {
+            let local = app.lock().unwrap().local.clone();
+            crate::playtime::snapshot(&local)
+        }
         "theme:set" => {
             let mut state = app.lock().unwrap();
             let mode = text(args, 0);
-            let result = state::write_theme(&state, &mode);
-            state.theme = mode;
-            result
+            state::set_theme(&mut state, &mode)
+        }
+        "theme:set-custom-base" => {
+            let mut state = app.lock().unwrap();
+            let base = text(args, 0);
+            state::set_theme_custom_base(&mut state, &base)
+        }
+        "theme:pick-background" => {
+            // The native dialog is modal to the launcher and owns the pointer while it is open.
+            // No state lock is held across it, so window events and the loopback image server keep
+            // moving normally.
+            // 原生对话框对启动器模态，打开期间独占指针。不跨对话框持状态锁，窗口事件与回环图片服务
+            // 因此仍可正常工作。
+            match crate::winutil::pick_image(crate::main_window(), "选择主题背景图片") {
+                None => json!({ "cancelled": true }),
+                Some(picked) => {
+                    let mut state = app.lock().unwrap();
+                    match state::set_theme_background(&mut state, &picked) {
+                        Ok(theme) => json!({ "ok": true, "theme": theme }),
+                        Err(code) => json!({ "ok": false, "error": code }),
+                    }
+                }
+            }
+        }
+        "theme:clear-background" => {
+            let mut state = app.lock().unwrap();
+            json!({ "ok": true, "theme": state::clear_theme_background(&mut state) })
         }
         "settings:read" => {
             let state = app.lock().unwrap();
             let mut injector = state.settings.clone();
             if let Some(map) = injector.as_object_mut() {
-                map.insert(
-                    "theme".into(),
-                    json!({ "mode": state.theme, "resolved": state::resolved_theme(&state.theme) }),
-                );
+                map.insert("theme".into(), state::theme_payload(&state));
                 map.insert("version".into(), json!(state.version));
                 map.insert("mcp".into(), crate::mcp::status());
             }
@@ -182,8 +230,23 @@ pub fn dispatch(app: &Shared, channel: &str, args: &[Value]) -> Value {
         }
         "plugin:open-folder" => {
             let id = text(args, 0);
-            crate::winutil::open_path(&plugins::root().join(&id));
-            json!({ "ok": true })
+            let root = plugins::root();
+            let safe_id = id.is_empty()
+                || (id.len() <= 128
+                    && id != "."
+                    && id != ".."
+                    && !id.starts_with('.')
+                    && !id.ends_with('.')
+                    && id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')));
+            if !safe_id {
+                return json!({ "ok": false, "code": "invalid-plugin" });
+            }
+            let folder = if id.is_empty() { root } else { root.join(&id) };
+            let _ = std::fs::create_dir_all(&folder);
+            match crate::winutil::reveal(&folder) {
+                Ok(()) => json!({ "ok": true }),
+                Err(reason) => json!({ "ok": false, "code": reason }),
+            }
         }
         "plugin:inspect" => {
             // The old inspector opened the descriptor and reported what would be installed. Reading
@@ -251,15 +314,23 @@ pub fn dispatch(app: &Shared, channel: &str, args: &[Value]) -> Value {
             Some(kind) => crate::media::import_bytes(kind, &text(args, 1), &text(args, 2)),
             None => json!({ "ok": false, "error": "unknown kind" }),
         },
-        "media:reveal" => match crate::media::Kind::parse(&text(args, 0)).and_then(|k| crate::media::path_of(k, &text(args, 1))) {
-            Some(path) => {
-                // An empty relative path means "the folder itself", and a folder that does not
-                // exist yet cannot be revealed — the first run has no `replays/` until the plugin
-                // writes one, so make it before handing the path to Explorer.
-                // 空的相对路径意思是"目录本身"，而一个还不存在的目录没法在资源管理器里定位——首次运行时
-                // `replays/` 要等插件写出来才有，所以先建再交给 Explorer。
-                let _ = std::fs::create_dir_all(if path.extension().is_some() { path.parent().unwrap_or(&path) } else { &path });
-                match crate::winutil::reveal(&path) {
+        "media:reveal" => {
+            let relative = text(args, 1);
+            match crate::media::Kind::parse(&text(args, 0))
+                .and_then(|kind| crate::media::path_of(kind, &relative))
+            {
+                Some(path) => {
+                    // An empty relative path is an explicit request to open the media directory.
+                    // Create that directory directly. For an item request, create only its
+                    // containing directory; do not infer file-vs-folder from whether a path happens
+                    // to contain a dot in one of its components.
+                    let folder = if relative.is_empty() {
+                        path.as_path()
+                    } else {
+                        path.parent().unwrap_or(path.as_path())
+                    };
+                    let _ = std::fs::create_dir_all(folder);
+                    match crate::winutil::reveal(&path) {
                     Ok(()) => json!({ "ok": true }),
                     // `missing` is not a failure of the shell: the folder was opened, the file is
                     // simply no longer in it. Reported separately so the UI can say that instead of
@@ -267,10 +338,11 @@ pub fn dispatch(app: &Shared, channel: &str, args: &[Value]) -> Value {
                     // `missing` 不是外壳失败：目录打开了，只是文件已经不在了。单独报出来，界面才能说
                     // 这个而不是"打不开"。
                     Err(reason) => json!({ "ok": false, "code": reason }),
+                    }
                 }
+                None => json!({ "ok": false, "code": "invalid-file" }),
             }
-            None => json!({ "ok": false, "code": "invalid-file" }),
-        },
+        }
         "media:request" => crate::media::request(&text(args, 0)),
         "media:game" => crate::media::game_state(),
 
@@ -350,6 +422,6 @@ fn app_info(app: &Shared) -> Value {
         // No resident service in this build: injection spawns `inject.exe --pid` per attempt.
         // 这个构建没有常驻服务：每次注入直接拉起 `inject.exe --pid`。
         "service": Value::Null,
-        "theme": { "mode": state.theme, "resolved": state::resolved_theme(&state.theme) }
+        "theme": state::theme_payload(&state)
     })
 }

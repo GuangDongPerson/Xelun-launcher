@@ -34,6 +34,10 @@ const CACHE_VERSION: u64 = 4;
 
 const BRIDGETAP_ENTRY: &str = "com.bridger.compat.agent.Bootstrap";
 const MAX_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
+/// Provenance written after a plugin-store install. It lives beside the jar so update checks
+/// survive restarts without changing the plugin's own descriptor or `state.json`.
+/// 插件商店安装后记录来源，与 jar 放在一起；重启后仍可检查更新，且不改插件自己的描述符或状态文件。
+const STORE_SOURCE: &str = ".store.json";
 
 pub fn root() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -60,6 +64,57 @@ fn is_safe_plugin_id(id: &str) -> bool {
 
 fn plugin_dir_checked(id: &str) -> Option<PathBuf> {
     is_safe_plugin_id(id).then(|| plugin_dir(id))
+}
+
+fn store_source_path(dir: &Path) -> PathBuf {
+    dir.join(STORE_SOURCE)
+}
+
+fn valid_store_source(url: &str) -> bool {
+    url.starts_with("https://github.com/") && url.contains("/releases/")
+}
+
+fn store_update_url(dir: &Path) -> Option<String> {
+    let source = read_json(&store_source_path(dir))?;
+    let url = source["url"].as_str()?.trim();
+    (source["provider"].as_str() == Some("github-release") && valid_store_source(url))
+        .then(|| url.to_string())
+}
+
+fn write_store_source(dir: &Path, url: &str) -> Result<(), String> {
+    if !valid_store_source(url) {
+        return Err("update source is not a GitHub release".into());
+    }
+    fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let path = store_source_path(dir);
+    let temp = path.with_file_name(format!("{STORE_SOURCE}.tmp"));
+    let body = json!({
+        "provider": "github-release",
+        "url": url
+    });
+    fs::write(
+        &temp,
+        serde_json::to_string_pretty(&body).unwrap_or_default(),
+    )
+    .map_err(|error| error.to_string())?;
+    match fs::rename(&temp, &path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            Err(error.to_string())
+        }
+    }
+}
+
+/// Remembers the GitHub release source that installed this plugin from the store.
+pub fn remember_store_source(id: &str, url: &str) -> Result<(), String> {
+    let dir = plugin_dir_checked(id)
+        .ok_or_else(|| "invalid plugin id".to_string())?;
+    write_store_source(&dir, url)
+}
+
+pub(crate) fn clear_store_source(dir: &Path) {
+    let _ = fs::remove_file(store_source_path(dir));
 }
 
 /// Whether this path is a jar, comparing the extension case-insensitively.
@@ -491,6 +546,7 @@ fn describe(
 ) -> Value {
     let dir = plugin_dir(id);
     let state = read_json(&dir.join("state.json")).unwrap_or_else(|| json!({}));
+    let update_url = store_update_url(&dir).unwrap_or_default();
     let empty = json!({});
     let descriptor = descriptor.unwrap_or_else(|| empty.clone());
 
@@ -549,6 +605,7 @@ fn describe(
         "hasConfig": descriptor["hasConfig"],
         "javaVersion": descriptor["javaVersion"],
         "launcherVersion": descriptor["launcherVersion"],
+        "updateUrl": update_url,
         "requires": {
             "required": resolve("required"),
             "recommended": resolve("recommended")
@@ -1029,13 +1086,9 @@ fn config_path(id: &str, bridge_tap: bool, mod_file: Option<PathBuf>) -> PathBuf
     if !bridge_tap {
         return plugin_dir(id).join("config.properties");
     }
-    // The learned path first, then the vanilla default: a client that has never been launched still
-    // has a place its config belongs, and writing there is what makes the file appear when it does.
-    // 先用到学习到的路径，再退到原版默认位置：还没启动过的客户端也有它配置该在的地方，写在那里正是
-    // 它第一次启动时文件已经在的原因。
-    mod_file
-        .or_else(|| crate::state::known_mod_paths().into_iter().next())
-        .unwrap_or_else(|| plugin_dir(id).join("config.properties"))
+    // Callers from the live app always pass the unified path. The fallback repeats the same
+    // calculation for headless/MCP callers instead of drifting back to a per-client directory.
+    mod_file.unwrap_or_else(crate::state::default_mod_path)
 }
 
 pub fn read_config(id: &str, mod_file: Option<PathBuf>) -> Value {
@@ -1471,6 +1524,10 @@ pub fn import(source: &Path) -> Value {
     {
         return json!({ "ok": false, "code": "failed", "error": "cannot write state.json" });
     }
+    // Import is source-neutral. A manual drop-in must not inherit an older store binding; the store
+    // installer writes a fresh binding only after this returns successfully.
+    // 导入本身不绑定来源：手动替换不能沿用旧商店来源，商店安装器只会在导入成功后重新写入。
+    clear_store_source(&dir);
     let version = raw["version"].as_str().unwrap_or("");
     crate::sys::log(&format!("imported {id} {version}"));
     json!({ "ok": true, "id": id })
@@ -1793,6 +1850,17 @@ mod tests {
         let required = out["requires"]["required"].as_object().unwrap();
         assert!(!required.contains_key("stamina"));
         assert_eq!(required["bridgetap"], json!(">=1.1.3"));
+    }
+
+    #[test]
+    fn store_source_round_trips_beside_the_plugin_jar() {
+        let dir = scratch("store-source");
+        let url = "https://github.com/owner/plugin/releases/latest";
+        write_store_source(&dir, url).unwrap();
+        assert_eq!(store_update_url(&dir).as_deref(), Some(url));
+        clear_store_source(&dir);
+        assert!(store_update_url(&dir).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn scratch(tag: &str) -> PathBuf {

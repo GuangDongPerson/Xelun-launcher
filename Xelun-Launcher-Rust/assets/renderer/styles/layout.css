@@ -125,17 +125,30 @@ html[data-maximized="1"] .shell {
   height: 30px;
   border-radius: var(--r-s);
   color: var(--ink-2);
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .winbtn svg {
   width: 15px;
   height: 15px;
+  /* The glyph presses in a touch after the hit area does, so the click reads as a physical key
+   * rather than a flat colour swap.
+   * 图标比热区晚一丁点缩进去：按下去像一颗真的按键，而不是一块平面换色。 */
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .winbtn:hover {
   background: var(--accent-soft);
   color: var(--ink);
+}
+
+.winbtn:active {
+  transform: scale(0.9);
+}
+
+.winbtn:active svg {
+  transform: scale(0.9);
 }
 
 .winbtn--close:hover {
@@ -162,6 +175,158 @@ html[data-maximized="1"] .shell {
  * 它们和细条抢注意力，而网格自带的遮罩还让页面上半比下半亮。不补任何替代物。
  */
 
+/*
+ * Custom-image theme.
+ *
+ * The picture is drawn by the stage, under every launcher surface. `cover` with `center` is the
+ * desktop-wallpaper crop rule: one dimension fills the viewport and the overflow is clipped
+ * symmetrically, with no stretching and no letterbox. The layer is oversized before blurring so
+ * the blur transition never reaches the clipped edge.
+ *
+ * Readability is not left to the picture. A light base gets a denser pale scrim and a slightly
+ * stronger blur because dark text loses contrast faster over fine detail; a dark base gets a dense
+ * dark scrim with less blur so the picture remains recognizable. Every icon, label and card above
+ * these layers still uses the normal semantic tokens.
+ *
+ * 自定义图片主题。
+ *
+ * 图片由舞台绘制在全部启动器表面之下。`cover` 加居中是桌面壁纸的裁切规则：一个方向铺满视口，
+ * 溢出部分对称裁掉，不拉伸也不留黑边。图片层先放大再模糊，模糊边缘不会进入裁切框。
+ *
+ * 可读性不交给图片本身。浅色基础使用更密的浅色遮罩与稍强模糊，因为深色文字在细碎图像上退化更快；
+ * 深色基础使用更密的深色遮罩并降低模糊，让图片仍能辨认。上方所有图标、文字与卡片仍由正常语义令牌
+ * 控制。
+ */
+@property --custom-image-blur {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 12px;
+}
+
+@property --custom-image-saturation {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 1;
+}
+
+@property --custom-scrim-top {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --custom-scrim-mid {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --custom-scrim-bottom {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
+[data-palette="custom"][data-theme="light"] {
+  --custom-image-blur: 12px;
+  --custom-image-saturation: 1.05;
+  --custom-scrim-top: rgba(247, 247, 244, 0.68);
+  --custom-scrim-mid: rgba(245, 245, 242, 0.60);
+  --custom-scrim-bottom: rgba(242, 242, 240, 0.68);
+}
+
+[data-palette="custom"][data-theme="dark"] {
+  --custom-image-blur: 17px;
+  --custom-image-saturation: 0.9;
+  --custom-scrim-top: rgba(10, 11, 14, 0.64);
+  --custom-scrim-mid: rgba(12, 13, 17, 0.72);
+  --custom-scrim-bottom: rgba(14, 15, 19, 0.80);
+}
+
+html[data-palette="custom"][data-has-custom-image="1"] .stage {
+  isolation: isolate;
+}
+
+html[data-palette="custom"][data-has-custom-image="1"] .stage::before,
+html[data-palette="custom"][data-has-custom-image="1"] .stage::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+
+html[data-palette="custom"][data-has-custom-image="1"] .stage::before {
+  inset: -28px;
+  background-image: var(--custom-background-image);
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+  filter: blur(var(--custom-image-blur)) saturate(var(--custom-image-saturation));
+  transform: scale(1.055);
+}
+
+html[data-palette="custom"][data-has-custom-image="1"] .stage::after {
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    var(--custom-scrim-top) 0%,
+    var(--custom-scrim-mid) 52%,
+    var(--custom-scrim-bottom) 100%
+  );
+}
+
+/*
+ * Theme-change motion.
+ *
+ * Modern WebView2 runs the cross-fade in `document.startViewTransition`: old and new snapshots
+ * are composited, so gradients, shadows, text, controls and the custom picture move together
+ * without animating hundreds of layout properties. The fallback class below is used only where
+ * that API is unavailable; registered custom properties let the custom-image scrim, blur and
+ * saturation interpolate instead of snapping while ordinary controls transition their colour.
+ *
+ * 主题切换动效。
+ *
+ * 新版 WebView2 通过 `document.startViewTransition` 交叉淡化：旧、新快照在合成器中处理，渐变、阴影、
+ * 文字、控件和自定义图片一起过渡，不需要同时动画数百个布局属性。只有 API 不可用时才使用下方回退类；
+ * 已注册的自定义属性负责插值自定义图片的遮罩、模糊与饱和度，普通控件则过渡各自颜色。
+ */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 280ms;
+  animation-timing-function: ease;
+}
+
+html.is-theme-transitioning,
+html.is-theme-transitioning *,
+html.is-theme-transitioning *::before,
+html.is-theme-transitioning *::after {
+  transition-property: color, background-color, border-color, outline-color, box-shadow, fill, stroke,
+    text-decoration-color !important;
+  transition-duration: 280ms !important;
+  transition-timing-function: var(--ease-in-out) !important;
+  transition-delay: 0ms !important;
+}
+
+html.is-theme-transitioning[data-palette="custom"] {
+  transition-property: --custom-image-blur, --custom-image-saturation, --custom-scrim-top,
+    --custom-scrim-mid, --custom-scrim-bottom, color, background-color !important;
+  transition-duration: 300ms !important;
+  transition-timing-function: var(--ease-in-out) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 1ms;
+  }
+
+  html.is-theme-transitioning,
+  html.is-theme-transitioning *,
+  html.is-theme-transitioning *::before,
+  html.is-theme-transitioning *::after {
+    transition: none !important;
+  }
+}
+
 /* ── Content column · 内容列 ────────────────────────────── */
 
 .connect {
@@ -172,14 +337,52 @@ html[data-maximized="1"] .shell {
   flex-direction: column;
   min-height: 0;
   width: 100%;
-  max-width: 1120px;
+  /*
+   * Narrow windows keep the original 1120px canvas. Once the window grows, the formula lets the
+   * content breathe with the available width up to 1440px instead of staying a narrow column in
+   * the middle of a maximized desktop. The inner padding grows more slowly, so cards gain usable
+   * space without the content becoming pinned to the window edges.
+   *
+   * 窄窗口继续使用原来的 1120px 画布。窗口拉大后，这个公式让内容随可用宽度增长到最多 1440px，
+   * 不再在最大化的桌面中央留着一条窄栏。左右内边距增速更慢，因此卡片获得的是可用空间，内容也不会
+   * 贴到窗口边缘。
+   */
+  max-width: min(100%, clamp(1120px, 84vw, 1440px));
   margin: 0 auto;
-  padding: 6px 40px 22px;
+  padding: 6px clamp(40px, 3vw, 64px) 22px;
 }
 
 .connect__header {
+  /* The header owns both dropdown menus. Keeping the whole header above the toolbar and content
+   * card layer prevents later elements in the document from painting over an open menu.
+   * 页头包含两个下拉菜单。让整个页头始终高于工具栏与内容卡片层，后面的文档元素就无法盖住展开的菜单。 */
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--gap-24);
   flex: 0 0 auto;
   padding: 10px 2px 22px;
+}
+
+.connect__header-copy {
+  min-width: 0;
+}
+
+.connect__header-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--gap-12);
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-top: 4px;
+}
+
+.connect__header-actions[hidden] {
+  display: none;
 }
 
 .eyebrow {
@@ -319,6 +522,26 @@ html[data-maximized="1"] .shell {
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: var(--gap-16);
   padding-bottom: 8px;
+}
+
+/*
+ * Maximized layout balance · 最大化布局平衡点
+ *
+ * Every view shares the same container width so the page title, toolbar, right-hand actions and
+ * content left edge never change horizontal position when switching pages. 1440px is the balance:
+ * the 300px card grids can reach four columns, while single-panel settings pages still keep a
+ * readable line length. The device guide is capped per tile so two instruction bars do not grow
+ * with all of that extra room.
+ *
+ * 所有视图共用同一个容器宽度，因此切页时页头标题、工具栏、右侧操作和内容左缘的横向位置都不变。
+ * 1440px 是平衡点：300px 卡片网格可以排到四列，单面板设置页的行长也仍然可读。设备页提示条再按单张
+ * 限宽，不让两条说明跟着多出来的空间无限拉长。
+ */
+@media (min-width: 1500px) {
+  .view--devices .guide {
+    grid-template-columns: repeat(2, minmax(0, 420px));
+    justify-content: start;
+  }
 }
 
 /* ── Footer · 底部 ──────────────────────────────────────── */

@@ -1,9 +1,9 @@
 /**
  * First-run tour.
  *
- * <p>Four screens, one at a time: welcome → language → what the launcher does → ready. It is the
- * first thing a new install shows, so it has to do three jobs and no more: say what this is, let the
- * user pick a language while the choice is visible, and get out of the way.
+ * <p>Five screens, one at a time: welcome → settings → legal confirmation → what the launcher does
+ * → ready. The legal page is part of the tour rather than a second modal: a new user sees one
+ * coherent first-run flow, and a refusal exits without ever showing a launcher behind another dialog.
  *
  * <p>The motion is one idea repeated: the outgoing step fades while sliding a short distance and
  * losing a little scale, the incoming step arrives from the opposite edge with the same fade. Both
@@ -17,8 +17,9 @@
  *
  * 首次使用引导。
  *
- * <p>四屏，一次一屏：欢迎 → 语言 → 启动器能做什么 → 准备就绪。它是新装用户看到的第一个界面，所以
- * 只做三件事：说清这是什么、让用户在看得见效果的时候选语言、然后让开。
+ * <p>五屏，一次一屏：欢迎 → 基础设置 → 法律确认 → 启动器能做什么 → 准备就绪。法律确认属于引导
+ * 流本身而不是第二个模态框：新用户只看到一套连续的首次启动流程，拒绝时直接退出，不会在启动器界面
+ * 上再叠另一只弹窗。
  *
  * <p>动效是同一个想法重复一次：旧的那一屏一边淡出一边短距离滑动并轻微缩小，新的那一屏从另一侧带着
  * 同样的淡入进来。两者共用一条长长的缓出尾巴（`cubic-bezier(.32,.72,0,1)`，iOS push 的手感），
@@ -33,7 +34,7 @@ import { el } from './render.js';
 import { createSwitchControl } from './switch-control.js';
 
 /** Step ids, in order. · 步骤 id，按顺序。 */
-const STEPS = ['welcome', 'settings', 'features', 'ready'];
+const STEPS = ['welcome', 'settings', 'legal', 'features', 'ready'];
 
 /** How long a step transition blocks the next command. · 转场期间禁止连点的时间。 */
 const TRANSITION_MS = 460;
@@ -52,6 +53,9 @@ const ICON = {
   shop:
     '<path d="M4.6 8.4h14.8l-1 10.8a1.7 1.7 0 0 1-1.7 1.5H7.3a1.7 1.7 0 0 1-1.7-1.5l-1-10.8Z"/>' +
     '<path d="M8.9 8.4V6.9a3.1 3.1 0 0 1 6.2 0v1.5"/>',
+  legal:
+    '<path d="M12 3.2 19 6v5.2c0 4.3-2.8 7.8-7 9.6-4.2-1.8-7-5.3-7-9.6V6l7-2.8Z"/>' +
+    '<path d="m8.7 12.1 2.2 2.2 4.5-4.8"/>',
   check: '<path d="m5.2 12.6 4.4 4.4 9.2-9.6"/>'
 };
 
@@ -240,6 +244,41 @@ function settingsStep(api) {
   });
 }
 
+/**
+ * The third step: affirmative confirmation of the two legal documents.
+ *
+ * <p>The bottom primary button becomes “Agree and continue”; this card supplies document access
+ * and the explicit refusal path. It has no checkbox, because pressing the labelled primary action
+ * is the affirmative act and a second unlabelled check would only add friction.
+ *
+ * 第三步：主动确认两份法律文档。
+ *
+ * <p>底部主按钮在这一页变成“同意并继续”；卡片只提供原文入口和明确的拒绝路径。这里不另设勾选框，
+ * 因为按下明确标注的主按钮本身就是确认行为，再叠一个勾选框只会制造额外摩擦。
+ */
+function legalStep(api) {
+  const card = el('div', 'oblegal');
+  const docs = el('div', 'oblegal__docs');
+  for (const kind of ['terms', 'privacy']) {
+    const button = el('button', 'oblegal__doc', t(kind === 'terms' ? 'legal.terms' : 'legal.privacy'));
+    button.type = 'button';
+    button.dataset.legalDoc = kind;
+    docs.append(button);
+  }
+  const reject = el('button', 'oblegal__reject', t('legal.reject'));
+  reject.type = 'button';
+  reject.addEventListener('click', () => {
+    void api.rejectLegal();
+  });
+  card.append(docs, el('p', 'oblegal__note', t('onboard.legal.note')), reject);
+  return stepShell('legal', {
+    art: icon(ICON.legal, 'obart--legal'),
+    title: t('onboard.legal.title'),
+    body: t('onboard.legal.body'),
+    extra: card
+  });
+}
+
 function buildStep(id, api) {
   if (id === 'welcome') {
     return stepShell(id, {
@@ -251,6 +290,10 @@ function buildStep(id, api) {
 
   if (id === 'settings') {
     return settingsStep(api);
+  }
+
+  if (id === 'legal') {
+    return legalStep(api);
   }
 
   if (id === 'features') {
@@ -289,7 +332,13 @@ function buildStep(id, api) {
  *   root: HTMLElement, stage: HTMLElement, dots: HTMLElement,
  *   back: HTMLElement, next: HTMLElement, nextLabel: HTMLElement, skip: HTMLElement
  * }} refs
- * @param {{onDone: (skipped:boolean)=>Promise<void>|void, onLanguage: (code:string)=>Promise<void>|void}} deps
+ * @param {{
+ *   onDone: (skipped:boolean)=>Promise<void>|void,
+ *   onLanguage: (code:string)=>Promise<void>|void,
+ *   legalAccepted: boolean,
+ *   onLegalAccept: ()=>Promise<boolean>,
+ *   onLegalReject: ()=>Promise<unknown>|unknown
+ * }} deps
  *
  * 挂载引导。返回时遮罩已在 DOM 里、第一屏已经画好。
  */
@@ -301,6 +350,7 @@ export function startOnboarding(refs, deps) {
   /** A transition is running: further commands are dropped, not queued. · 正在转场：后续命令直接丢弃，不排队。 */
   let busy = false;
   let languageBusy = false;
+  let legalBusy = false;
   let finished = false;
   let skipBusy = false;
 
@@ -320,7 +370,8 @@ export function startOnboarding(refs, deps) {
     theme: deps.themeMode === 'light' || deps.themeMode === 'dark' ? deps.themeMode : 'auto',
     launchOnStartup: !!(deps.settings && deps.settings.launchOnStartup),
     autoInject: !!(deps.settings && deps.settings.autoInject),
-    delay: Math.min(120, Math.max(5, Number(deps.settings && deps.settings.autoInjectDelaySec) || 20))
+    delay: Math.min(120, Math.max(5, Number(deps.settings && deps.settings.autoInjectDelaySec) || 20)),
+    legalAccepted: deps.legalAccepted === true
   };
 
   async function pickTheme(mode) {
@@ -381,7 +432,27 @@ export function startOnboarding(refs, deps) {
   }
 
   /** Everything the step builders may call. · 步骤构建器可以调用的一切。 */
-  const api = { state, pickLanguage, pickTheme, pickAutostart, pickAutoInject, pickDelay };
+  const api = {
+    state,
+    pickLanguage,
+    pickTheme,
+    pickAutostart,
+    pickAutoInject,
+    pickDelay,
+    async rejectLegal() {
+      if (busy || leaving || legalBusy || finished) {
+        return;
+      }
+      legalBusy = true;
+      refs.next.disabled = true;
+      try {
+        await deps.onLegalReject();
+      } finally {
+        legalBusy = false;
+        refs.next.disabled = false;
+      }
+    }
+  };
 
   function paintChrome() {
     // Dots: one per step, the current one stretched into a capsule — the iOS page control.
@@ -401,8 +472,11 @@ export function startOnboarding(refs, deps) {
     // 只会刷一次，之后在引导里再换语言它们就留在原处了。
     refs.back.textContent = t('onboard.back');
     refs.skip.textContent = t('onboard.skip');
-    refs.nextLabel.textContent = last ? t('onboard.start') : t('onboard.next');
-    refs.skip.hidden = last;
+    const legalGate = STEPS[index] === 'legal' && !state.legalAccepted;
+    refs.nextLabel.textContent = legalGate
+      ? t('onboard.legal.agree')
+      : last ? t('onboard.start') : t('onboard.next');
+    refs.skip.hidden = last || STEPS[index] === 'legal';
   }
 
   /**
@@ -507,6 +581,17 @@ export function startOnboarding(refs, deps) {
     if (finished || skipBusy) {
       return;
     }
+    const legalIndex = STEPS.indexOf('legal');
+    if (!state.legalAccepted) {
+      // Skipping the optional tour cannot skip consent. Before the legal page, “skip” takes the
+      // user straight there; on the legal page the skip button is hidden and Escape is inert.
+      // 跳过可选引导不能同时跳过法律确认。在法律页之前点“跳过”会直接去法律页；到了法律页，跳过
+      // 按钮隐藏，Esc 也不会绕过。
+      if (index < legalIndex) {
+        show(legalIndex, 1);
+      }
+      return;
+    }
     skipBusy = true;
     let confirmed = false;
     try {
@@ -521,7 +606,26 @@ export function startOnboarding(refs, deps) {
     }
   }
 
-  function advance() {
+  async function advance() {
+    if (busy || leaving || legalBusy) {
+      return;
+    }
+    if (STEPS[index] === 'legal' && !state.legalAccepted) {
+      legalBusy = true;
+      refs.next.disabled = true;
+      try {
+        const accepted = await deps.onLegalAccept();
+        if (accepted !== true) {
+          return;
+        }
+        state.legalAccepted = true;
+      } catch {
+        return;
+      } finally {
+        legalBusy = false;
+        refs.next.disabled = false;
+      }
+    }
     if (index === STEPS.length - 1) {
       void finish(false);
     } else {
@@ -570,18 +674,36 @@ export function startOnboarding(refs, deps) {
     if (refs.root.hidden || finished) {
       return;
     }
+    // The Markdown document viewer sits above the tour; its own Escape handler owns the keyboard
+    // while it is open, and Enter inside it must never advance the hidden onboarding step.
+    // Markdown 查看器位于引导之上；它打开时键盘归它自己的 Esc 处理器管理，里面的 Enter 不能推进背后
+    // 被遮住的引导步骤。
+    const viewer = document.getElementById('legalViewer');
+    if (viewer && !viewer.hidden) {
+      return;
+    }
+    const target = event.target;
+    if (event.key === 'Enter' && target && target.closest
+      && target.closest('button, a, input, select, textarea')) {
+      // Let a focused control receive its own Enter activation. In particular, Enter on the legal
+      // “Reject” button must reject, not trigger the page-level Agree action.
+      // 让获得焦点的控件自行处理 Enter。尤其是法律页的“拒绝”按钮，Enter 必须拒绝而不能触发页面级
+      // 的同意动作。
+      return;
+    }
     if (event.key === 'Enter') {
       event.preventDefault();
       event.stopPropagation();
-      advance();
+      void advance();
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       void requestSkip();
-    } else if (event.key === 'ArrowRight') {
+    } else if (event.key === 'ArrowRight'
+      && !(STEPS[index] === 'legal' && !state.legalAccepted)) {
       event.preventDefault();
       event.stopPropagation();
-      advance();
+      void advance();
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault();
       event.stopPropagation();
@@ -589,7 +711,9 @@ export function startOnboarding(refs, deps) {
     }
   }
 
-  refs.next.addEventListener('click', advance);
+  refs.next.addEventListener('click', () => {
+    void advance();
+  });
   refs.back.addEventListener('click', back);
   refs.skip.addEventListener('click', () => {
     void requestSkip();

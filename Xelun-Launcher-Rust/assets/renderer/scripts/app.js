@@ -24,16 +24,22 @@ import * as settingsView from './ui/settings-view.js';
 import * as pluginsView from './ui/plugins-view.js';
 import { renderStore } from './ui/store-view.js';
 import { progressView, sampleSpeed } from './ui/store-progress.js';
-import { renderMedia } from './ui/media-view.js';
+import { renderMedia, closeOpenUploadSettingsMenu } from './ui/media-view.js';
 import { createDragController } from './ui/drag-drop.js';
 import { startScrollFade } from './ui/scroll-fade.js';
 import { setSegmentShown } from './ui/segmented-fade.js';
 import { startOnboarding } from './ui/onboarding.js';
 import { openHudJoystick } from './ui/hud-joystick.js';
 import { createTheme, nextMode } from './ui/theme.js';
+import { createClientHeader } from './ui/client-launch.js';
+import { createClientSetup } from './ui/client-setup.js';
+import { createServerList } from './ui/server-list.js';
+import { renderPlaytime } from './ui/playtime-view.js';
+import { mountButtonFx } from './ui/button-fx.js';
 import { toast } from './ui/toast.js';
 import { renderMarkdown } from './ui/markdown.js';
 import { initI18n, applyStatic, t, locale, locales } from './i18n.js';
+import { isNewer } from './ui/plugin-version.js';
 
 const bridge = window.bridge;
 
@@ -48,6 +54,7 @@ const refs = {
   logBody: document.getElementById('logBody'),
   viewDevices: document.getElementById('viewDevices'),
   viewLog: document.getElementById('viewLog'),
+  viewClientSettings: document.getElementById('viewClientSettings'),
   viewPlugins: document.getElementById('viewPlugins'),
   viewReplays: document.getElementById('viewReplays'),
   viewIslands: document.getElementById('viewIslands'),
@@ -75,6 +82,7 @@ const refs = {
   appSettingsBody: document.getElementById('appSettingsBody'),
   eyebrow: document.getElementById('pageEyebrow'),
   headline: document.getElementById('pageHeadline'),
+  headerCopy: document.querySelector('.connect__header-copy'),
   subhead: document.getElementById('pageSubhead'),
   segmented: document.querySelector('.segmented'),
   segmentTrack: document.querySelector('.segmented__track'),
@@ -83,6 +91,29 @@ const refs = {
   btnInject: document.getElementById('btnInject'),
   btnLabel: document.querySelector('#btnInject .btn__label'),
   btnTheme: document.getElementById('btnTheme'),
+  clientHeaderActions: document.getElementById('clientHeaderActions'),
+  clientLaunchButton: document.getElementById('btnClientLaunch'),
+  clientLaunchLabel: document.getElementById('clientLaunchLabel'),
+  clientSetupGrid: document.getElementById('clientSetupGrid'),
+  clientSetupEmpty: document.getElementById('clientSetupEmpty'),
+  clientElectronRow: document.getElementById('clientElectronRow'),
+  clientElectronPath: document.getElementById('clientElectronPath'),
+  btnClientRescan: document.getElementById('btnClientRescan'),
+  btnReplaceElectron: document.getElementById('btnReplaceElectron'),
+  serverListPanel: document.getElementById('serverListPanel'),
+  serverListBody: document.getElementById('serverListBody'),
+  serverListRefresh: document.getElementById('serverListRefresh'),
+  playtimeToday: document.getElementById('playtimeToday'),
+  playtimeTree: document.getElementById('playtimeTree'),
+  accountPicker: document.getElementById('accountPicker'),
+  accountChip: document.getElementById('accountChip'),
+  accountChevron: document.getElementById('accountChevron'),
+  accountMenu: document.getElementById('accountMenu'),
+  accountMenuList: document.getElementById('accountMenuList'),
+  accountAvatar: document.getElementById('accountAvatar'),
+  accountAvatarFallback: document.getElementById('accountAvatarFallback'),
+  accountName: document.getElementById('accountName'),
+  accountStatus: document.getElementById('accountStatus'),
   btnClearLog: document.getElementById('btnClearLog'),
   btnExportLog: document.getElementById('btnExportLog'),
   btnMaximize: document.getElementById('btnMaximize'),
@@ -112,8 +143,71 @@ const refs = {
   modalCheck: document.getElementById('confirmCheck'),
   modalCheckLabel: document.getElementById('confirmCheckLabel'),
   modalCancel: document.getElementById('confirmCancel'),
-  modalOk: document.getElementById('confirmOk')
+  modalOk: document.getElementById('confirmOk'),
+  uploadVerify: document.getElementById('uploadVerify'),
+  uploadVerifyScrim: document.getElementById('uploadVerifyScrim'),
+  uploadVerifyTitle: document.getElementById('uploadVerifyTitle'),
+  uploadVerifyBody: document.getElementById('uploadVerifyBody'),
+  uploadVerifyFrame: document.getElementById('uploadVerifyFrame'),
+  uploadVerifyCancel: document.getElementById('uploadVerifyCancel'),
+  uploadVerifyRetry: document.getElementById('uploadVerifyRetry'),
+  legalConsent: document.getElementById('legalConsent'),
+  legalConsentAgree: document.getElementById('legalConsentAgree'),
+  legalConsentReject: document.getElementById('legalConsentReject'),
+  legalViewer: document.getElementById('legalViewer'),
+  legalViewerScrim: document.getElementById('legalViewerScrim'),
+  legalViewerTitle: document.getElementById('legalViewerTitle'),
+  legalViewerBody: document.getElementById('legalViewerBody'),
+  legalViewerClose: document.getElementById('legalViewerClose'),
+  legalViewerDone: document.getElementById('legalViewerDone')
 };
+
+const clientHeader = createClientHeader({
+  header: refs.clientHeaderActions,
+  button: refs.clientLaunchButton,
+  label: refs.clientLaunchLabel,
+  accountPicker: refs.accountPicker,
+  chip: refs.accountChip,
+  chevron: refs.accountChevron,
+  accountMenu: refs.accountMenu,
+  accountMenuList: refs.accountMenuList,
+  avatar: refs.accountAvatar,
+  avatarFallback: refs.accountAvatarFallback,
+  accountName: refs.accountName,
+  accountStatus: refs.accountStatus
+}, {
+  bridge,
+  toasts: refs.toasts,
+  onLaunched: () => scheduleNextScan(1200)
+});
+
+const serverList = createServerList({
+  panel: refs.serverListPanel,
+  body: refs.serverListBody,
+  refresh: refs.serverListRefresh
+}, {
+  bridge,
+  toasts: refs.toasts,
+  onLaunchStart: () => clientHeader.beginExternalLaunch(),
+  onLaunchFinish: (ticket, result) => clientHeader.finishExternalLaunch(ticket, result),
+  onLaunched: () => scheduleNextScan(1200)
+});
+
+const clientSetup = createClientSetup({
+  grid: refs.clientSetupGrid,
+  empty: refs.clientSetupEmpty,
+  electronRow: refs.clientElectronRow,
+  electron: refs.clientElectronPath,
+  rescan: refs.btnClientRescan,
+  replaceElectron: refs.btnReplaceElectron
+}, {
+  bridge,
+  toasts: refs.toasts,
+  onSelection: (target) => clientHeader.setLaunchSelection(target),
+  onElectronSourcesChanged: (reloadList) => {
+    void serverList.refresh(reloadList === true);
+  }
+});
 
 const state = {
   targets: [],
@@ -130,6 +224,7 @@ const state = {
    * `timer` 是心跳轮询；离开这一页必须停掉，否则会永远重读那个目录。
    */
   media: { sharing: new Set(), replay: null, island: null, game: null, timer: 0, stamp: {} },
+  mediaUploadMode: 'auto',
   /**
    * Search text per media page.
    *
@@ -169,6 +264,14 @@ const state = {
    * 已安装插件，上次从仓库读到的样子。
    */
   plugins: [],
+  /**
+   * Latest-release results for store-installed plugins, keyed by plugin id. Kept separately from
+   * the plugin rows so a normal list refresh does not erase badges before the next page-open check.
+   *
+   * 商店安装插件的最新发行版结果，按插件 id 索引。与插件行分开保存，普通列表刷新不会抹掉徽标。
+   */
+  pluginUpdates: new Map(),
+  pluginUpdateToken: 0,
   /** Which plugin's settings page is open; '' when none · 哪个插件的设置页开着，'' 表示没开 */
   selectedPlugin: '',
   /**
@@ -191,6 +294,7 @@ const state = {
    * 日志视图最多保留多少行（来自注入器设置）
    */
   logCap: 800,
+  playtime: null,
   /**
    * Settings snapshot: { injector, mod }, fetched once when the settings page is first opened.
    *
@@ -580,8 +684,7 @@ function openModal(options) {
   refs.modalTitle.textContent = options.title;
   refs.modalBody.textContent = options.body;
   refs.modalOk.textContent = options.okText;
-  refs.modalOk.classList.toggle('modal__btn--danger', tone === 'danger');
-  refs.modalOk.classList.toggle('modal__btn--ghost', tone !== 'danger');
+  refs.modalOk.classList.toggle('fx-btn--red', tone === 'danger');
   refs.modalCancel.textContent = options.cancelText || '';
   refs.modalCancel.hidden = !options.cancelText;
 
@@ -633,6 +736,70 @@ function closeModal(result) {
     return;
   }
   resolve(result);
+}
+
+/* ── Upload verification · 上传人机验证 ───────────────────── */
+
+let uploadVerifyResolver = null;
+let uploadVerifyEpoch = 0;
+let uploadVerifySeeds = '';
+
+/**
+ * Show the original challenge page and resolve with a verification result once the user continues
+ * or cancels. The caller retries the upload only after the confirm button is clicked.
+ *
+ * <p>The frame navigates to the real domestic site rather than rendering response HTML as
+ * `srcdoc`. That keeps the challenge on `https://bridgetap.bond` so its scripts can run, write
+ * the site's cookies normally, and never inherit the launcher's origin.
+ *
+ * 展示原始验证页，并在用户确认继续或取消后 resolve 一个结果。调用方只在点击确认后才会重试上传。
+ *
+ * <p>iframe 直接打开真实的国内站点，而不是把响应 HTML 塞进 `srcdoc`。这样挑战页仍运行在
+ * `https://bridgetap.bond` 源下，脚本能正常写入站点 Cookie，也不会继承启动器自己的源。
+ */
+function openUploadVerify(result) {
+  if (uploadVerifyResolver) {
+    uploadVerifyResolver(false);
+    uploadVerifyResolver = null;
+  }
+  uploadVerifyEpoch++;
+  const target = String((result && result.verificationUrl) || 'https://bridgetap.bond/');
+  uploadVerifySeeds = Array.isArray(result && result.verificationCookies)
+    ? result.verificationCookies.join('; ')
+    : '';
+  refs.uploadVerifyTitle.textContent = t('media.verify.title');
+  refs.uploadVerifyBody.textContent = t('media.verify.body');
+  refs.uploadVerifyCancel.textContent = t('plugin.cancel');
+  refs.uploadVerifyRetry.textContent = t('media.verify.continue');
+  refs.uploadVerifyFrame.src = target;
+  refs.uploadVerify.hidden = false;
+  void refs.uploadVerify.offsetWidth;
+  refs.uploadVerify.classList.add('is-open');
+  return new Promise((resolve) => {
+    uploadVerifyResolver = (approved) => {
+      // The host merges these response-seeded cookies with the live WebView2 jar after the user
+      // confirms. Cross-origin frame cookies are intentionally not read here.
+      resolve(approved ? { cookie: uploadVerifySeeds } : false);
+    };
+  });
+}
+
+function closeUploadVerify(approved) {
+  const resolve = uploadVerifyResolver;
+  uploadVerifyResolver = null;
+  uploadVerifyEpoch++;
+  const token = uploadVerifyEpoch;
+  refs.uploadVerify.classList.remove('is-open');
+  window.setTimeout(() => {
+    if (token === uploadVerifyEpoch) {
+      refs.uploadVerify.hidden = true;
+      refs.uploadVerifyFrame.src = 'about:blank';
+      uploadVerifySeeds = '';
+    }
+  }, 240);
+  if (resolve) {
+    resolve(approved === true);
+  }
 }
 
 /* ── Update dialog · 更新弹窗 ────────────────────────────── */
@@ -1494,7 +1661,9 @@ const ABOUT_TEXT = {
     modAuthor: '原模组作者：sggn',
     originalProject: '原项目地址',
     thisProject: '本项目地址',
-    fontCredit: '界面字体 MiSans · 小米科技'
+    fontCredit: '界面字体 MiSans · 小米科技',
+    terms: '用户协议',
+    privacy: '隐私政策'
   },
   en: {
     tab: 'About',
@@ -1503,7 +1672,9 @@ const ABOUT_TEXT = {
     modAuthor: 'Original mod author: sggn',
     originalProject: 'Original project',
     thisProject: 'This project',
-    fontCredit: 'UI typeface MiSans, by Xiaomi'
+    fontCredit: 'UI typeface MiSans, by Xiaomi',
+    terms: 'User Agreement',
+    privacy: 'Privacy Policy'
   }
 };
 
@@ -1525,6 +1696,198 @@ function renderAbout() {
   });
 }
 
+/* ── User Agreement and Privacy Policy · 用户协议与隐私政策 ───────── */
+
+const LEGAL_FILES = {
+  zh: {
+    terms: 'user-agreement.zh-CN.md',
+    privacy: 'privacy-policy.zh-CN.md'
+  },
+  en: {
+    terms: 'user-agreement.en.md',
+    privacy: 'privacy-policy.en.md'
+  }
+};
+
+const legalModalTimers = new WeakMap();
+let legalViewerLoad = 0;
+let legalViewerReturnFocus = null;
+let legalUiBound = false;
+
+function showLegalOverlay(node) {
+  const timer = legalModalTimers.get(node);
+  if (timer) {
+    window.clearTimeout(timer);
+    legalModalTimers.delete(node);
+  }
+  node.hidden = false;
+  void node.offsetWidth;
+  node.classList.add('is-open');
+}
+
+function hideLegalOverlay(node, after) {
+  node.classList.remove('is-open');
+  const timer = window.setTimeout(() => {
+    node.hidden = true;
+    legalModalTimers.delete(node);
+    if (after) {
+      after();
+    }
+  }, 240);
+  legalModalTimers.set(node, timer);
+}
+
+function legalDocumentTitle(kind) {
+  return t(kind === 'terms' ? 'legal.terms' : 'legal.privacy');
+}
+
+async function openLegalDocument(kind) {
+  const documentKind = kind === 'terms' ? 'terms' : 'privacy';
+  const file = LEGAL_FILES[aboutLang()][documentKind];
+  const ticket = ++legalViewerLoad;
+  legalViewerReturnFocus = document.activeElement;
+  refs.legalViewerTitle.textContent = legalDocumentTitle(documentKind);
+  refs.legalViewerBody.setAttribute('aria-busy', 'true');
+  refs.legalViewerBody.textContent = t('legal.loading');
+  showLegalOverlay(refs.legalViewer);
+  refs.legalViewerBody.scrollTop = 0;
+  refs.legalViewerClose.focus({ preventScroll: true });
+
+  try {
+    const response = await fetch(new URL('legal/' + file, document.baseURI), { cache: 'no-store' });
+    if (!response.ok) {
+      throw new Error('HTTP ' + response.status);
+    }
+    const markdown = await response.text();
+    if (ticket !== legalViewerLoad || refs.legalViewer.hidden) {
+      return;
+    }
+    refs.legalViewerBody.innerHTML = renderMarkdown(markdown);
+    refs.legalViewerBody.removeAttribute('aria-busy');
+    refs.legalViewerBody.scrollTop = 0;
+  } catch (error) {
+    if (ticket !== legalViewerLoad || refs.legalViewer.hidden) {
+      return;
+    }
+    refs.legalViewerBody.removeAttribute('aria-busy');
+    refs.legalViewerBody.textContent = t('legal.loadFailed', error.message || String(error));
+  }
+}
+
+function closeLegalViewer() {
+  if (refs.legalViewer.hidden) {
+    return;
+  }
+  legalViewerLoad++;
+  refs.legalViewerBody.setAttribute('aria-busy', 'false');
+  hideLegalOverlay(refs.legalViewer, () => {
+    const target = legalViewerReturnFocus;
+    legalViewerReturnFocus = null;
+    if (target && target.isConnected) {
+      target.focus({ preventScroll: true });
+    }
+  });
+}
+
+function bindLegalDocuments() {
+  if (legalUiBound) {
+    return;
+  }
+  legalUiBound = true;
+  // Delegated because the legal-confirmation onboarding step is built after this binder runs.
+  // 使用事件委托：引导里的法律确认步骤是在这个绑定函数运行后才创建的。
+  document.addEventListener('click', (event) => {
+    const trigger = event.target && event.target.closest
+      ? event.target.closest('[data-legal-doc]')
+      : null;
+    if (trigger) {
+      void openLegalDocument(trigger.dataset.legalDoc);
+    }
+  });
+  refs.legalViewerScrim.addEventListener('click', closeLegalViewer);
+  refs.legalViewerClose.addEventListener('click', closeLegalViewer);
+  refs.legalViewerDone.addEventListener('click', closeLegalViewer);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !refs.legalViewer.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeLegalViewer();
+    }
+  }, true);
+}
+
+function hasAcceptedLegalDocuments(settings) {
+  const injector = settings && settings.injector ? settings.injector : {};
+  const required = requiredLegalVersion(settings);
+  const accepted = Number(injector.legalAcceptedVersion) || 0;
+  return accepted >= required;
+}
+
+function requiredLegalVersion(settings) {
+  return Number(settings && settings.injector
+    && settings.injector.legalDocumentVersion) || 1;
+}
+
+async function persistLegalAcceptance(settings) {
+  const required = requiredLegalVersion(settings);
+  try {
+    // Write this narrow field directly: boot or the first-run tour has not finished, so routing
+    // through saveAppSetting would run unrelated UI rescheduling.
+    // 直接写入这个窄字段：此时启动流程或首次引导尚未结束；走 saveAppSetting 会触发无关的界面重排。
+    const written = await bridge.writeAppSettings({ legalAcceptedVersion: required });
+    if (Number(written && written.legalAcceptedVersion) < required) {
+      throw new Error('acceptance was not persisted');
+    }
+    if (settings && settings.injector) {
+      settings.injector.legalAcceptedVersion = required;
+    }
+    return true;
+  } catch (error) {
+    toast(refs.toasts, { level: 'error', text: t('toast.appSaveFailed', error.message) });
+    return false;
+  }
+}
+
+async function ensureLegalConfirmation(settings) {
+  if (hasAcceptedLegalDocuments(settings)) {
+    return true;
+  }
+  let busy = false;
+  const setBusy = (next) => {
+    busy = next;
+    refs.legalConsentAgree.disabled = next;
+    refs.legalConsentReject.disabled = next;
+    refs.legalConsentAgree.classList.toggle('is-busy', next);
+  };
+  setBusy(false);
+  showLegalOverlay(refs.legalConsent);
+
+  return new Promise((resolve) => {
+    refs.legalConsentAgree.onclick = async () => {
+      if (busy) {
+        return;
+      }
+      setBusy(true);
+      const saved = await persistLegalAcceptance(settings);
+      if (!saved) {
+        setBusy(false);
+        return;
+      }
+      hideLegalOverlay(refs.legalConsent);
+      resolve(true);
+    };
+    refs.legalConsentReject.onclick = () => {
+      if (busy) {
+        return;
+      }
+      setBusy(true);
+      hideLegalOverlay(refs.legalConsent);
+      void bridge.window('quit');
+      resolve(false);
+    };
+  });
+}
+
 /**
  * Page header text per view; the tone of the devices page differs from the other two, so do not share one set.
  *
@@ -1532,6 +1895,11 @@ function renderAbout() {
  */
 const HEADER_COPY = {
   devices: { eyebrow: 'XELUN · EXTERNAL LAUNCHER', headline: 'view.devices.headline', subhead: null },
+  'client-settings': {
+    eyebrow: 'SETTINGS · CLIENTS',
+    headline: 'view.clientSettings.headline',
+    subhead: null
+  },
   log: { eyebrow: 'RUNTIME · AGENT LOG', headline: 'view.log.headline', subhead: null },
   plugins: { eyebrow: 'PLUGINS · EXTENSIONS', headline: 'view.plugins.headline', subhead: null },
   replays: { eyebrow: 'BRIDGETAP · REPLAYS', headline: 'view.replays.headline', subhead: null },
@@ -1671,16 +2039,36 @@ async function loadReplayTabs() {
   await applyReplayTabs(shown, false);
 }
 
+function paintPlaytime(payload) {
+  state.playtime = payload || { today: 0, todayDate: '', days: [] };
+  renderPlaytime({
+    today: refs.playtimeToday,
+    tree: refs.playtimeTree
+  }, state.playtime);
+}
+
+async function refreshPlaytime() {
+  try {
+    paintPlaytime(await bridge.playtime());
+  } catch (_) {
+    if (!state.playtime) {
+      paintPlaytime({ today: 0, todayDate: '', days: [] });
+    }
+  }
+}
+
 function switchView(view) {
   // The controller decides whether this is the user navigating or the drag itself switching pages
   // controller 自己判断这是用户在导航，还是拖拽自己在切页
   if (dragCtl) {
     dragCtl.noteUserNavigation(view);
   }
+  const previousView = state.view;
   state.view = view;
   document.body.dataset.view = view;
   paintHeader(view);
   refs.viewDevices.classList.toggle('is-active', view === 'devices');
+  refs.viewClientSettings.classList.toggle('is-active', view === 'client-settings');
   refs.viewLog.classList.toggle('is-active', view === 'log');
   refs.viewPlugins.classList.toggle('is-active', view === 'plugins');
   refs.viewReplays.classList.toggle('is-active', view === 'replays');
@@ -1689,10 +2077,22 @@ function switchView(view) {
   refs.viewStore.classList.toggle('is-active', view === 'store');
   refs.viewSettings.classList.toggle('is-active', view === 'settings');
   refs.viewAbout.classList.toggle('is-active', view === 'about');
+  if (previousView && previousView !== view) {
+    motion.animateHeaderSwap(refs.headerCopy);
+  }
   // The process counter and its rescan button belong to the device list; every other page showed a
   // pair of numbers about something it does not display.
   // 进程计数和重新扫描属于设备列表；其它页面上那对数字描述的东西，那些页根本不显示。
   refs.toolbarStats.hidden = view !== 'devices';
+  clientHeader.setVisible(view === 'devices' || view === 'client-settings');
+  if (view === 'devices') {
+    void clientHeader.refreshSession();
+  }
+  if (view === 'client-settings') {
+    void clientHeader.refreshSession();
+    void clientSetup.refresh(false);
+    void refreshPlaytime();
+  }
   // Stay on the current page after a refresh: changing language reloads the whole page, and without the hash it always snaps back to devices
   // 刷新后停在当前页：换语言会整页 reload，不记 hash 就总是弹回设备页
   // The query string is carried through on purpose: the host puts its boot hints there (`?tabs=0`),
@@ -1726,7 +2126,7 @@ function switchView(view) {
     void fillLogHistory();
   }
   if (view === 'plugins') {
-    void loadPlugins();
+    void loadPlugins(true);
   }
   if (view === 'plugin-detail') {
     paintPluginDetail();
@@ -1801,11 +2201,36 @@ async function cycleTheme() {
   theme.set(next);
   paintThemeButton();
   try {
-    const state = await bridge.setTheme(next);
-    theme.sync(state && state.resolved);
+    const payload = await bridge.setTheme(next);
+    applyThemePayload(payload);
+    if (state.view === 'settings') {
+      paintSettings();
+    }
   } catch (error) {
     toast(refs.toasts, { level: 'error', text: t('toast.themeSaveFailed', error.message) });
   }
+}
+
+/**
+ * Apply one complete theme object from the host and keep the settings snapshot in step. The
+ * snapshot is what a later repaint reads, so updating only the live `<html>` attributes would make
+ * the selected row jump back until the page was reopened.
+ *
+ * 应用宿主返回的一份完整主题对象，并同步设置快照。后续重绘读取的是快照；只改 `<html>` 属性会让
+ * 选中行跳回旧值，直到重新打开页面。
+ */
+function applyThemePayload(payload) {
+  if (!payload || typeof payload !== 'object') {
+    return;
+  }
+  theme.configure(payload);
+  if (state.settings && state.settings.injector) {
+    state.settings.injector.theme = {
+      ...(state.settings.injector.theme || {}),
+      ...payload
+    };
+  }
+  paintThemeButton();
 }
 
 /* ── Settings page · 设置页 ─────────────────────────────── */
@@ -1903,7 +2328,11 @@ async function loadMedia(kind) {
    * `game` 是 `{installed, running, inWorld}` 三个布尔、没有时间戳，所以游戏只是坐在那儿并不会
    * 让指纹自己变。
    */
-  const stamp = JSON.stringify([state.media[kind], state.media.game]);
+  // The rendered cards contain translated labels, so the locale is part of the visual payload.
+  // Without it, changing languages with unchanged files was treated as "nothing changed".
+  // 渲染出的卡片带翻译文案，所以语言也是视觉载荷的一部分。不把它算进去，文件没变时切换语言
+  // 就会被误判成"什么都没变"。
+  const stamp = JSON.stringify([locale(), state.media[kind], state.media.game]);
   if (stamp === state.media.stamp[kind]) {
     return;
   }
@@ -1920,6 +2349,29 @@ function paintMedia(kind) {
   const host = kind === 'replay' ? refs.viewReplays : refs.viewIslands;
   const data = state.media[kind] || { installed: true, items: [] };
   renderMedia(host, kind, data, state.media.game, mediaHandlers(kind));
+}
+
+/**
+ * Repaint the cached plugin-backed pages immediately after a language change.
+ *
+ * <p>The shell can translate itself synchronously, but the plugin grid and the replay/island
+ * cards are rebuilt from cached snapshots. Waiting for a fresh bridge round-trip leaves the old
+ * language on screen for a moment; waiting for the next media stamp comparison may leave it
+ * there forever when the files themselves did not change.
+ *
+ * 语言切换后，立即用缓存重新绘制由插件数据驱动的页面。
+ *
+ * <p>外壳可以同步翻译，但插件网格和回放/岛屿卡片要从缓存快照重建。等一次新的桥接往返会让
+ * 旧语言短暂留在屏幕上；等下一次媒体指纹比较，在文件本身没有变化时甚至可能永远不重绘。
+ */
+function repaintCachedLocaleView() {
+  if (state.view === 'plugins') {
+    paintPlugins();
+    return;
+  }
+  if (state.view === 'replays' || state.view === 'islands') {
+    paintMedia(mediaKind());
+  }
 }
 
 /**
@@ -1952,8 +2404,16 @@ function paintMedia(kind) {
  */
 function mediaBusy() {
   const active = document.activeElement;
+  if (state.media.sharing.size) {
+    return true;
+  }
   if (active && active.classList && (active.classList.contains('media__rename')
     || active.classList.contains('media__search'))) {
+    return true;
+  }
+  // An open upload-settings menu belongs to the page that the heartbeat poll would replace.
+  // 展开的上传设置菜单属于会被定时刷新替换的页面。
+  if (document.querySelector('.media__upload-settings:not([data-state="closed"])')) {
     return true;
   }
   try {
@@ -2018,7 +2478,9 @@ function mediaErrorText(result) {
         'bad-response': 'media.err.badResponse',
         missing: 'media.err.missing',
         'invalid-file': 'media.err.invalidFile',
-        'http-busy': 'media.err.httpBusy'
+        'http-busy': 'media.err.httpBusy',
+        'route-unavailable': 'media.err.routeUnavailable',
+        'verification-required': 'media.err.verification'
     }[code];
     if (named) {
         return t(named);
@@ -2028,6 +2490,10 @@ function mediaErrorText(result) {
     // 没有码，或这是一个本构建没听过的码：显示宿主给的细节而不是一句泛泛的道歉，因为一句具体但没翻译的
     // 话仍然比"失败了"更有信息量。
     return t('media.err.network', (result && result.error) || t('media.err.http', '?'));
+}
+
+function normaliseUploadMode(value) {
+  return value === 'overseas' || value === 'domestic' ? value : 'auto';
 }
 
 function mediaHandlers(kind) {
@@ -2048,7 +2514,21 @@ function mediaHandlers(kind) {
     state.media.sharing.add(item.file);
     paintMedia(kind);
     try {
-      const result = await bridge.media.share(item.file);
+      const mode = normaliseUploadMode(state.mediaUploadMode);
+      let result = await bridge.media.share(item.file, mode);
+      // The domestic route can answer with Alibaba Cloud's original human-verification page. Show
+      // that page in the modal, wait for the user, then retry with the same file. At most two
+      // verification rounds are allowed; another challenge is surfaced as a normal error.
+      // 国内线路可能返回阿里云原始人机验证页。在弹窗里打开真实验证站，等用户完成后再重试；
+      // 最多允许两轮验证；连续再次被拦则按普通错误提示。
+      for (let attempt = 0; result && result.code === 'verification-required' && attempt < 2; attempt++) {
+        const verified = await openUploadVerify(result);
+        if (!verified) {
+          return;
+        }
+        const retryMode = result.retryMode === 'domestic' ? 'domestic' : mode;
+        result = await bridge.media.share(item.file, retryMode, verified.cookie || '');
+      }
       if (fail(result)) {
         return;
       }
@@ -2074,6 +2554,18 @@ function mediaHandlers(kind) {
   };
   return {
     filter: state.mediaQuery[kind],
+    uploadMode: normaliseUploadMode(state.mediaUploadMode),
+    async setUploadMode(value) {
+      const next = normaliseUploadMode(value);
+      state.mediaUploadMode = next;
+      paintMedia(kind);
+      const saved = await saveAppSetting({ replayUploadMode: next });
+      if (!saved) {
+        state.mediaUploadMode = normaliseUploadMode(state.settings && state.settings.injector
+          && state.settings.injector.replayUploadMode);
+        paintMedia(kind);
+      }
+    },
     onFilter(text) {
       state.mediaQuery[kind] = text;
       paintMedia(kind);
@@ -2212,7 +2704,7 @@ function mediaHandlers(kind) {
  * <p>每个动作（开关、写配置、导入、删除）都以这里收尾，而不是就地改网格：仓库才是事实来源，
  * 一个和自己目录对不上的格子比重画一次更糟。
  */
-async function loadPlugins() {
+async function loadPlugins(checkUpdates = false) {
   try {
     const snapshot = await bridge.listPlugins();
     state.plugins = snapshot.plugins || [];
@@ -2230,16 +2722,77 @@ async function loadPlugins() {
     if (state.view === 'plugin-detail') {
       paintPluginDetail();
     }
+    if (checkUpdates && state.view === 'plugins') {
+      void checkPluginUpdates();
+    }
   } catch (error) {
     toast(refs.toasts, { level: 'error', text: t('toast.pluginReadFailed', error.message) });
   }
 }
 
 function paintPlugins() {
-  pluginsView.renderPluginGrid(refs.pluginsGrid, state.plugins, {
+  const plugins = state.plugins.map((plugin) => {
+    const update = state.pluginUpdates instanceof Map
+      ? state.pluginUpdates.get(plugin.id)
+      : null;
+    return update
+      ? { ...plugin, updateAvailable: true, latestVersion: update.latestVersion }
+      : plugin;
+  });
+  pluginsView.renderPluginGrid(refs.pluginsGrid, plugins, {
     onToggle: (id, on) => { void togglePlugin(id, on); },
     onOpen: (id) => { openPluginDetail(id); }
   });
+}
+
+/**
+ * Check each store-installed plugin against the GitHub release source saved in its folder.
+ *
+ * <p>One fresh batch per plugin-page visit. Only store-bound plugins take part; manually imported
+ * and bundled plugins have no update source and cost no request.
+ *
+ * 每次进入插件页时，对每个从商店安装的插件检查其目录中保存的 GitHub 更新来源。
+ * 只有绑定商店来源的插件参与，手动导入和内置播种插件不会发出请求。
+ */
+async function checkPluginUpdates() {
+  const token = ++state.pluginUpdateToken;
+  state.pluginUpdates = new Map();
+  if (state.view === 'plugins') {
+    paintPlugins();
+  }
+
+  const targets = (state.plugins || []).filter((plugin) => (
+    !plugin.broken
+    && plugin.version
+    && plugin.updateUrl
+  ));
+  const links = [...new Set(targets.map((plugin) => plugin.updateUrl))];
+  if (!links.length) {
+    return;
+  }
+
+  let answer = null;
+  try {
+    answer = await bridge.storeVersions(links, true);
+  } catch (error) {
+    answer = { ok: false, error: String((error && error.message) || error) };
+  }
+  if (token !== state.pluginUpdateToken) {
+    return;
+  }
+
+  const found = (answer && answer.versions) || {};
+  const updates = new Map();
+  for (const plugin of targets) {
+    const remote = String((found[plugin.updateUrl] && found[plugin.updateUrl].version) || '');
+    if (remote && isNewer(remote, plugin.version)) {
+      updates.set(plugin.id, { latestVersion: remote });
+    }
+  }
+  state.pluginUpdates = updates;
+  if (state.view === 'plugins') {
+    paintPlugins();
+  }
 }
 
 /**
@@ -3441,6 +3994,53 @@ function installDragHandlers() {
   }
 }
 
+let marginWheelScrollBound = false;
+
+/**
+ * Forward wheel input from the blank gutters beside the centered content column to the active
+ * page's scroller. The page scroller itself keeps normal native wheel behaviour when the pointer
+ * is already inside it; this handler only covers the left and right side ranges shown around the
+ * content. Open dialogs and browser zoom gestures are left untouched.
+ *
+ * 把居中内容列左右空白留白上的滚轮输入转交给当前页面的滚动容器。指针本来就在内容列里时，
+ * 保留页面滚动容器自己的原生滚轮行为；此处理器只覆盖内容两侧的空白范围，打开中的弹窗和浏览器
+ * 缩放手势保持原样。
+ */
+function installMarginWheelScroll() {
+  if (marginWheelScrollBound) {
+    return;
+  }
+  marginWheelScrollBound = true;
+  document.addEventListener('wheel', (event) => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    if (document.querySelector('.modal.is-open, .hudstick.is-open, .upd[open], .onboard.is-open')) {
+      return;
+    }
+    const connect = document.querySelector('.connect');
+    const active = document.querySelector('.view.is-active');
+    if (!(connect instanceof HTMLElement) || !(active instanceof HTMLElement)) {
+      return;
+    }
+    const rect = connect.getBoundingClientRect();
+    if (event.clientX >= rect.left && event.clientX <= rect.right) {
+      return;
+    }
+    if (active.scrollHeight <= active.clientHeight + 1 || !event.deltaY) {
+      return;
+    }
+    let delta = event.deltaY;
+    if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) {
+      delta *= 16;
+    } else if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+      delta *= active.clientHeight;
+    }
+    active.scrollTop += delta;
+    event.preventDefault();
+  }, { passive: false });
+}
+
 /** "Badlion, Lunar" for the confirmation dialog. · 确认框里的"Badlion、Lunar"。 */
 function clientNames(clients) {
   const names = { blc: 'Badlion', lc: 'Lunar' };
@@ -3496,6 +4096,11 @@ async function loadSettings() {
     state.settings = snapshot;
     state.settingsTarget = target;
     state.logCap = snapshot.injector.logLines;
+    state.mediaUploadMode = normaliseUploadMode(snapshot.injector && snapshot.injector.replayUploadMode);
+    if (snapshot.injector.theme) {
+      theme.configure(snapshot.injector.theme);
+      paintThemeButton();
+    }
     paintSettings();
     return snapshot;
   } catch (error) {
@@ -3526,7 +4131,12 @@ function paintSettings() {
     mcpEnabled: snapshot.injector.mcpEnabled === true,
     mcpAddress: snapshot.injector.mcpAddress || '127.0.0.1',
     mcpPort: Number(snapshot.injector.mcpPort) || 39273,
-    theme: snapshot.injector.theme || { mode: theme.mode },
+    theme: snapshot.injector.theme || {
+      mode: theme.mode,
+      resolved: theme.resolved,
+      customBase: theme.customBase,
+      background: theme.background
+    },
     modPath: mod.path,
     version: state.version || snapshot.injector.version || '',
     autoInject: snapshot.injector.autoInject === true,
@@ -3556,6 +4166,13 @@ function paintSettings() {
       void saveAppSetting({ appLanguage: code }).then(async () => {
         await initI18n(code);
         applyStatic();
+        paintThemeButton();
+        clientHeader.repaint();
+        clientSetup.repaint();
+        serverList.repaint();
+        if (state.playtime) {
+          paintPlaytime(state.playtime);
+        }
         // 关于页和那个 About 标签是硬编码的两套文案，走 `data-about` 而不是 `data-i18n` ——
         // `applyStatic` 不会碰它们。`renderAbout` 只改 textContent，不在关于页上调用也安全。
         renderAbout();
@@ -3566,6 +4183,7 @@ function paintSettings() {
           paintStore();
         } else {
           switchView(state.view);
+          repaintCachedLocaleView();
         }
       });
     },
@@ -3633,7 +4251,23 @@ function paintSettings() {
       void saveAppSetting({ autoInjectDelaySec: seconds });
     },
     onTheme: (mode) => {
-      void applyThemeMode(mode);
+      // Selecting custom adds two dependent rows; selecting away removes them. Repainting after the
+      // write is the one path that keeps those rows tied to the value that actually survived.
+      // 选中自定义会多出两行依赖项，切走则移除。写入完成后统一重绘，让这些行与真正保存下来的值一致。
+      void applyThemeMode(mode).then(() => paintSettings());
+    },
+    onThemeBase: (base) => {
+      void applyThemeCustomBase(base).then((saved) => {
+        if (saved) {
+          paintSettings();
+        }
+      });
+    },
+    onThemePickBackground: () => {
+      void chooseThemeBackground();
+    },
+    onThemeClearBackground: () => {
+      void clearThemeBackground();
     },
     onOpenFolder: (which) => {
       bridge.openFolder(which === 'mod' ? 'mod' : 'logs');
@@ -3715,9 +4349,79 @@ async function applyThemeMode(mode) {
   paintThemeButton();
   try {
     const result = await bridge.setTheme(mode);
-    theme.sync(result && result.resolved);
+    applyThemePayload(result);
+    return true;
   } catch (error) {
     toast(refs.toasts, { level: 'error', text: t('toast.themeSaveFailed', error.message) });
+    return false;
+  }
+}
+
+/**
+ * Change the light/dark foundation used by the custom-image theme. Auto follows the same Windows
+ * light/dark signal as the original Auto theme; explicit light/dark stays fixed regardless of it.
+ *
+ * 修改自定义图片主题所用的深浅基础。自动沿用原版自动主题的 Windows 深浅信号；显式浅色/深色则不
+ * 受系统设置影响。
+ */
+async function applyThemeCustomBase(base) {
+  const next = base === 'light' || base === 'dark' ? base : 'auto';
+  theme.configure(next === 'auto' ? { customBase: next } : { customBase: next, resolved: next });
+  try {
+    const result = await bridge.setThemeCustomBase(next);
+    applyThemePayload(result);
+    return true;
+  } catch (error) {
+    toast(refs.toasts, { level: 'error', text: t('toast.themeSaveFailed', error.message) });
+    return false;
+  }
+}
+
+function themeImageErrorText(code) {
+  const messages = {
+    'unsupported-image': 'toast.themeImageUnsupported',
+    'image-invalid': 'toast.themeImageInvalid',
+    'image-too-large': 'toast.themeImageTooLarge',
+    'image-unreadable': 'toast.themeImageUnreadable',
+    'image-save-failed': 'toast.themeImageSaveFailed'
+  };
+  return messages[code]
+    ? t(messages[code])
+    : t('toast.themeImageFailed', code || '');
+}
+
+async function chooseThemeBackground() {
+  try {
+    const result = await bridge.pickThemeBackground();
+    if (!result || result.cancelled) {
+      return;
+    }
+    if (!result.ok) {
+      throw new Error(result.error || 'image-unreadable');
+    }
+    applyThemePayload(result.theme);
+    paintSettings();
+  } catch (error) {
+    toast(refs.toasts, {
+      level: 'error',
+      text: themeImageErrorText(error.message || '')
+    });
+  }
+}
+
+async function clearThemeBackground() {
+  try {
+    const result = await bridge.clearThemeBackground();
+    if (!result || !result.ok) {
+      throw new Error((result && result.error) || '');
+    }
+    applyThemePayload(result.theme);
+    paintSettings();
+  } catch (error) {
+    toast(refs.toasts, {
+      level: 'error',
+      text: themeImageErrorText(error.message || '')
+    });
   }
 }
 
@@ -4439,14 +5143,38 @@ function bindChrome() {
   bridge.onStoreProgress(onStoreProgress);
 
   installDragHandlers();
+  installMarginWheelScroll();
   refs.btnExportLog.addEventListener('click', async () => {
+    const choice = await openModal({
+      title: t('log.exportTitle'),
+      body: t('log.exportPrompt'),
+      okText: t('log.export'),
+      cancelText: t('plugin.cancel'),
+      checkbox: {
+        label: t('log.exportIncludeSensitive'),
+        checked: false
+      }
+    });
+    if (!choice || !choice.ok) {
+      return;
+    }
     refs.btnExportLog.disabled = true;
     const label = refs.btnExportLog.textContent;
     refs.btnExportLog.textContent = t('log.exporting');
     try {
-      const result = await bridge.exportLogs();
+      const result = await bridge.exportLogs(choice.checked === true);
       if (result.ok) {
-        toast(refs.toasts, { level: 'success', text: t('log.exported', result.file) });
+        refs.btnExportLog.textContent = label;
+        refs.btnExportLog.disabled = false;
+        let body = t('log.exportedWarning', result.file);
+        if (result.partial && Array.isArray(result.failed) && result.failed.length) {
+          body += ' ' + t('log.exportedPartial', result.failed.length);
+        }
+        await openModal({
+          title: t('log.exportedTitle'),
+          body,
+          okText: t('log.exportDone')
+        });
       } else if (!result.canceled) {
         toast(refs.toasts, { level: 'error', text: t('log.exportFailed', result.error || '') });
       }
@@ -4540,6 +5268,9 @@ function maybeStartOnboarding(settings) {
     // 值只会让高亮错位。
     settings: settings.injector,
     themeMode: theme.mode,
+    legalAccepted: hasAcceptedLegalDocuments(settings),
+    onLegalAccept: () => persistLegalAcceptance(settings),
+    onLegalReject: () => bridge.window('quit'),
     onDone: async () => {
       // Reopened first and unconditionally: finishing and skipping both mean the launcher is the
       // user's again, and a failed settings write must not leave drag-and-drop dead until restart.
@@ -4570,7 +5301,7 @@ function maybeStartOnboarding(settings) {
       paintThemeButton();
       try {
         const result = await bridge.setTheme(mode);
-        theme.sync(result && result.resolved);
+        applyThemePayload(result);
       } catch (error) {
         toast(refs.toasts, { level: 'error', text: t('toast.themeSaveFailed', error.message) });
       }
@@ -4603,16 +5334,41 @@ async function boot() {
   // The about page text is hardcoded; applyStatic will not touch it, so refresh it once here
   // 关于页的文案是硬编码的，applyStatic 不会碰它，得自己刷一次
   renderAbout();
-  // Before the slow half of startup: the window is already on screen by now, and a tour that
-  // arrives after the device scan would first show the user a half-painted launcher.
-  // 放在启动中较慢的那一半之前：此刻窗口已经在屏幕上了，晚到的引导会先让用户看到一个画了一半的界面。
+  bindLegalDocuments();
+  // The modal buttons exist before boot reaches bindChrome. Mounting here gives the first-use
+  // confirmation the same button treatment immediately.
+  // 弹窗按钮在 boot 进入 bindChrome 前就已存在；在这里挂载，让首次确认立即拥有同款按钮效果。
+  mountButtonFx(document);
+
+  let earlySettings = null;
   try {
-    maybeStartOnboarding(await bridge.readSettings({}));
+    earlySettings = await bridge.readSettings({});
   } catch {
-    // The probe is an optimisation, not a requirement: boot's tail tries again with the settings it
-    // fetches anyway.
-    // 这次探测是优化，不是必需：boot 末尾会拿它本来就要取的设置再试一次。
+    // With no readable acceptance state, ask rather than silently assuming consent.
+    // 读不到同意状态时宁可询问，也不能静默视为已经同意。
   }
+  const onboardingPending = Boolean(
+    earlySettings
+    && earlySettings.injector
+    && earlySettings.injector.onboardingDone !== true
+  );
+  if (onboardingPending) {
+    // New users confirm the legal documents inside the tour, between setup and the feature
+    // overview. Opening the old modal here would stack two first-run overlays on top of each other.
+    // 新用户在引导内部完成法律确认，它位于基础设置和功能说明之间。在这里再弹旧确认框，会把两套
+    // 首次启动遮罩叠在一起。
+    maybeStartOnboarding(earlySettings);
+  } else if (!await ensureLegalConfirmation(earlySettings)) {
+    // Existing users whose onboarding is already complete only see this modal when a new legal
+    // document version requires fresh confirmation.
+    // 已完成引导的老用户，只有在法律文档发布了需要重新确认的新版本时才会看到这只兜底弹窗。
+    return;
+  }
+
+  clientHeader.repaint();
+  void clientHeader.refreshSession();
+  void clientSetup.refresh(false);
+  void refreshPlaytime();
   bindChrome();
   // Where each card list ends is a scroll-position question, and the answer is needed before the
   // first grid is painted — the empty state that is on screen right now is a list that never
@@ -4621,6 +5377,7 @@ async function boot() {
   // 空状态正是一个没有超出的列表，它在等着扫描结果的时候不该挂着一条淡掉的下缘。
   startScrollFade();
   bridge.onEvent(handleEvent);
+  bridge.onPlaytime(paintPlaytime);
   bridge.update.onAvailable((update) => showUpdate(update));
   refs.updCancel.addEventListener('click', () => {
     if (!updateBusy) {
@@ -4640,15 +5397,21 @@ async function boot() {
   refs.modalCancel.addEventListener('click', () => closeModal(false));
   refs.modalOk.addEventListener('click', () => closeModal(true));
   refs.modalScrim.addEventListener('click', () => closeModal(false));
+  refs.uploadVerifyCancel.addEventListener('click', () => closeUploadVerify(false));
+  refs.uploadVerifyRetry.addEventListener('click', () => closeUploadVerify(true));
+  refs.uploadVerifyScrim.addEventListener('click', () => closeUploadVerify(false));
+  document.addEventListener('click', (event) => {
+    closeOpenUploadSettingsMenu();
+  });
   motion.mount();
+  mountButtonFx(document);
 
   try {
     const info = await bridge.info();
     // Theme follows the main process (it reads the last persisted choice); if unavailable, stay on "auto"
     // 主题以主进程为准（它读的是上次落盘的选择）；拿不到就维持"自动"
     if (info.theme) {
-      theme.set(info.theme.mode);
-      theme.sync(info.theme.resolved);
+      applyThemePayload(info.theme);
     }
     paintThemeButton();
     if (!info.dev && !info.injectorReady) {
@@ -4695,7 +5458,8 @@ async function boot() {
     switchView('devices');
   } else if (tabFolded) {
     switchView('plugins');
-  } else if (initialView === 'log' || initialView === 'plugins' || initialView === 'settings' || initialView === 'about'
+  } else if (initialView === 'log' || initialView === 'client-settings' || initialView === 'plugins'
+    || initialView === 'settings' || initialView === 'about'
     || initialView === 'replays' || initialView === 'islands') {
     switchView(initialView);
   } else if (initialView === 'store') {
