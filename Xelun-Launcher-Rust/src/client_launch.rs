@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -1662,12 +1662,69 @@ fn handle_badlion_progress_line(
     send_launch_progress(progress, payload);
 }
 
+const BADLION_PROCESS_SCAN_INTERVAL_MS: u64 = 750;
+const BADLION_PROCESS_MISS_LIMIT: u8 = 3;
+
+/// Parent-side lifecycle state for the Electron-as-Node Badlion host.
+///
+/// <p>The host script is allowed to attempt a clean Node exit, but it cannot be the only exit path:
+/// `messageBroker` callbacks originate in `launcher.node`, and that callback can remain inside native
+/// code after logging `minecraft_stop`. Timers and `process.exit()` then never run. The Rust parent
+/// therefore watches the same log and the visible Badlion process and terminates the exact host child
+/// it spawned once the game is gone.
+#[derive(Default)]
+struct BadlionHostWatch {
+    game_active: bool,
+    game_process_seen: bool,
+    missed_process_scans: u8,
+}
+
+impl BadlionHostWatch {
+    fn observe_log_line(&mut self, line: &str) -> Option<&'static str> {
+        let trimmed = line.trim();
+        if trimmed.contains("BROKER event=minecraft_start") {
+            self.game_active = true;
+        }
+        if let Some(raw) = trimmed.strip_prefix(BADLION_PROGRESS_PREFIX) {
+            if let Ok(payload) = serde_json::from_str::<Value>(raw) {
+                match payload.get("stage").and_then(Value::as_str) {
+                    Some("success") => self.game_active = true,
+                    Some("failed") => return Some("launch-failed"),
+                    _ => {}
+                }
+            }
+        }
+        if trimmed.contains("BROKER event=minecraft_stop") {
+            return Some("minecraft-stop");
+        }
+        None
+    }
+
+    fn observe_badlion_process(&mut self, present: bool) -> Option<&'static str> {
+        if !self.game_active {
+            return None;
+        }
+        if present {
+            self.game_process_seen = true;
+            self.missed_process_scans = 0;
+            return None;
+        }
+        if !self.game_process_seen {
+            return None;
+        }
+        self.missed_process_scans = self.missed_process_scans.saturating_add(1);
+        (self.missed_process_scans >= BADLION_PROCESS_MISS_LIMIT)
+            .then_some("badlion-process-exited")
+    }
+}
+
 fn drain_launch_progress_file(
     file: &mut File,
     buffer: &mut Vec<u8>,
     progress: &Option<LaunchProgress>,
     terminal: &mut bool,
-) {
+    watch: &mut BadlionHostWatch,
+) -> Option<&'static str> {
     let mut chunk = [0u8; 4096];
     loop {
         let Ok(count) = file.read(&mut chunk) else {
@@ -1681,8 +1738,12 @@ fn drain_launch_progress_file(
             let line: Vec<u8> = buffer.drain(..=newline).collect();
             let text = String::from_utf8_lossy(&line);
             handle_badlion_progress_line(&text, progress, terminal);
+            if let Some(reason) = watch.observe_log_line(&text) {
+                return Some(reason);
+            }
         }
     }
+    None
 }
 
 fn report_badlion_progress_failure(progress: &Option<LaunchProgress>, code: &str) {
@@ -1691,6 +1752,17 @@ fn report_badlion_progress_failure(progress: &Option<LaunchProgress>, code: &str
         progress,
         json!({ "target": "badlion", "stage": "failed", "code": code }),
     );
+}
+
+fn terminate_badlion_headless_host(child: &mut Child, log_path: &Path, reason: &str) {
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Ok(mut log) = OpenOptions::new().append(true).open(log_path) {
+        let _ = writeln!(
+            log,
+            "[Xelun] terminated Lunar Client host after {reason}"
+        );
+    }
 }
 
 fn follow_badlion_progress(
@@ -1711,19 +1783,50 @@ fn follow_badlion_progress(
 
         let mut buffer = Vec::new();
         let mut terminal = false;
+        let mut watch = BadlionHostWatch::default();
+        let mut next_process_scan = Instant::now();
         loop {
-            drain_launch_progress_file(&mut file, &mut buffer, &progress, &mut terminal);
-            if terminal {
+            if let Some(reason) = drain_launch_progress_file(
+                &mut file,
+                &mut buffer,
+                &progress,
+                &mut terminal,
+                &mut watch,
+            ) {
+                terminate_badlion_headless_host(&mut child, &log_path, reason);
+                if !terminal {
+                    report_badlion_progress_failure(&progress, "host-exited");
+                }
                 return;
             }
             if matches!(child.try_wait(), Ok(Some(_))) {
                 // Give Windows a moment to flush the final writes before one last drain.
                 std::thread::sleep(Duration::from_millis(60));
-                drain_launch_progress_file(&mut file, &mut buffer, &progress, &mut terminal);
+                let _ = drain_launch_progress_file(
+                    &mut file,
+                    &mut buffer,
+                    &progress,
+                    &mut terminal,
+                    &mut watch,
+                );
                 if !terminal {
                     report_badlion_progress_failure(&progress, "host-exited");
                 }
                 return;
+            }
+            if Instant::now() >= next_process_scan {
+                let badlion_running = crate::inject::scan()
+                    .iter()
+                    .any(|target| target["client"].as_str() == Some("Badlion"));
+                if let Some(reason) = watch.observe_badlion_process(badlion_running) {
+                    terminate_badlion_headless_host(&mut child, &log_path, reason);
+                    if !terminal {
+                        report_badlion_progress_failure(&progress, "host-exited");
+                    }
+                    return;
+                }
+                next_process_scan = Instant::now()
+                    + Duration::from_millis(BADLION_PROCESS_SCAN_INTERVAL_MS);
             }
             std::thread::sleep(Duration::from_millis(80));
         }
@@ -1734,6 +1837,16 @@ struct BadlionHeadlessConfig {
     accounts_path: PathBuf,
     java_dir: PathBuf,
     quick_join: Option<String>,
+}
+
+fn badlion_host_working_directory(local: &Path) -> PathBuf {
+    let temporary = std::env::temp_dir();
+    if !temporary.starts_with(local) {
+        return temporary;
+    }
+    env_path("USERPROFILE")
+        .filter(|profile| !profile.starts_with(local))
+        .unwrap_or_else(|| PathBuf::from(r"C:\"))
 }
 
 fn spawn_badlion_headless(
@@ -1790,9 +1903,10 @@ fn spawn_badlion_headless(
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(stderr);
-    if let Some(directory) = host_script.parent() {
-        command.current_dir(directory);
-    }
+    // Never make the long-lived Electron-as-Node host inherit or enter `%LOCALAPPDATA%\Xelun`.
+    // A process working directory pins its tree on Windows and prevents updates/removal even after
+    // every explicit file handle has been closed.
+    command.current_dir(badlion_host_working_directory(local));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -2294,8 +2408,26 @@ mod tests {
         let path = materialize_badlion_headless_host(&root).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), BADLION_HEADLESS_HOST);
         assert!(BADLION_HEADLESS_HOST.contains("native.newMicrosoftOAuth"));
+        assert!(BADLION_HEADLESS_HOST.contains("native.setJWT"));
+        assert!(BADLION_HEADLESS_HOST.contains(
+            "wss://authenticator.lunarclientprod.com/launcher-v3"
+        ));
+        assert!(BADLION_HEADLESS_HOST.contains("'sendScreenshot'"));
         assert!(BADLION_HEADLESS_HOST.contains("native.launchClient"));
         assert!(BADLION_HEADLESS_HOST.contains("native.isClientOpen"));
+        assert!(BADLION_HEADLESS_HOST.contains("const CLIENT_CLOSE_POLL_MS = 1000"));
+        assert!(BADLION_HEADLESS_HOST.contains("const CLIENT_CLOSE_MISSED_LIMIT = 3"));
+        assert!(BADLION_HEADLESS_HOST.contains("function forceHostExit(reason)"));
+        assert!(BADLION_HEADLESS_HOST.contains("process.kill(process.pid, 'SIGKILL')"));
+        assert!(BADLION_HEADLESS_HOST.contains("forceHostExit('minecraft_stop')"));
+        assert!(BADLION_HEADLESS_HOST.contains("forceHostExit('client-closed')"));
+        assert!(BADLION_HEADLESS_HOST.contains("forceHostExit('client-never-opened')"));
+        assert!(!BADLION_HEADLESS_HOST.contains("scheduleHostExit('minecraft_stop'"));
+        assert!(BADLION_HEADLESS_HOST.contains("event === 'copy-image'"));
+        assert!(BADLION_HEADLESS_HOST.contains("host clipboard fallback is disabled"));
+        assert!(BADLION_HEADLESS_HOST.contains("native.sendScreenshot(false, (result) =>"));
+        assert!(!BADLION_HEADLESS_HOST.contains("child_process"));
+        assert!(!BADLION_HEADLESS_HOST.contains("WindowsPowerShell"));
         assert!(BADLION_HEADLESS_HOST.contains("BADLION_QUICK_JOIN"));
         assert!(BADLION_HEADLESS_HOST.contains("function quickLaunchString(raw)"));
         assert!(BADLION_HEADLESS_HOST.contains("value.startsWith('multiplayer:')"));
@@ -2308,6 +2440,14 @@ mod tests {
         assert_eq!(materialize_badlion_headless_host(&root).unwrap(), path);
         assert_eq!(fs::read_to_string(&path).unwrap(), BADLION_HEADLESS_HOST);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn badlion_host_never_uses_the_xelun_data_tree_as_its_working_directory() {
+        let local = std::env::temp_dir().join("Xelun");
+        let working = super::badlion_host_working_directory(&local);
+        assert_eq!(working, std::env::temp_dir());
+        assert!(!working.starts_with(&local));
     }
 
     #[test]
@@ -2349,6 +2489,112 @@ mod tests {
         assert!(terminal);
         assert!(!super::BADLION_PENDING.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn badlion_host_watch_requests_parent_termination_on_stop_or_failure() {
+        let mut stopped = super::BadlionHostWatch::default();
+        assert_eq!(
+            stopped.observe_log_line(
+                "2026-12-23T02:50:39.312Z BROKER event=minecraft_stop"
+            ),
+            Some("minecraft-stop")
+        );
+
+        let mut failed = super::BadlionHostWatch::default();
+        assert_eq!(
+            failed.observe_log_line(&format!(
+                "{}{}",
+                super::BADLION_PROGRESS_PREFIX,
+                json!({ "target": "badlion", "stage": "failed", "code": "launch-failed" })
+            )),
+            Some("launch-failed")
+        );
+    }
+
+    #[test]
+    fn badlion_host_watch_terminates_after_a_seen_game_process_disappears() {
+        let mut watch = super::BadlionHostWatch::default();
+        assert_eq!(watch.observe_badlion_process(false), None);
+        watch.observe_log_line("2026-12-23T02:50:28.453Z BROKER event=minecraft_start");
+        assert_eq!(watch.observe_badlion_process(false), None);
+        assert_eq!(watch.observe_badlion_process(true), None);
+        assert_eq!(watch.observe_badlion_process(false), None);
+        assert_eq!(watch.observe_badlion_process(false), None);
+        assert_eq!(
+            watch.observe_badlion_process(false),
+            Some("badlion-process-exited")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn badlion_stop_log_terminates_spawned_host_even_when_child_stays_alive() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_TERMINATE,
+        };
+
+        let root = std::env::temp_dir().join(format!(
+            "xelun-badlion-watchdog-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let log_path = root.join("client-launch.log");
+        fs::write(&log_path, b"").unwrap();
+
+        let child = Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        super::follow_badlion_progress(log_path.clone(), 0, child, None);
+
+        std::thread::sleep(Duration::from_millis(100));
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&log_path)
+            .unwrap();
+        writeln!(log, "2026-12-23T00:00:00.000Z BROKER event=minecraft_stop").unwrap();
+        log.flush().unwrap();
+
+        let alive = || unsafe {
+            match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(handle) => {
+                    let _ = CloseHandle(handle);
+                    true
+                }
+                Err(_) => false,
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if !alive() {
+                let _ = fs::remove_dir_all(&root);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(handle, 1);
+                let _ = CloseHandle(handle);
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
+        panic!("Lunar Client host child survived a minecraft_stop log line");
     }
 
     #[test]

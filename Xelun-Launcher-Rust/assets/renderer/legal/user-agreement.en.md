@@ -1,6 +1,6 @@
 # Xelun Launcher and Bundled Plugins User Agreement
 
-**Version:** 2.0  
+**Version:** 2.1  
 **Effective Date:** December 15, 2026  
 **Last Updated:** December 15, 2026
 
@@ -66,6 +66,8 @@ Users must not:
 
 6.4 Deleting the Launcher executable does not necessarily delete configuration, statistics, logs, plugins, or replay files in `%APPDATA%\Xelun`, `%LOCALAPPDATA%\Xelun` (including `client-launch.json`, `server-icons`, logs, and plugin data), or the game client directory. Users who want complete removal should delete those directories themselves.
 
+6.5 Plugins installed by the user through independent channels or the plugin store are third-party plugins and are not part of the three built-in plugins distributed with the Software. Responsibility for a third-party plugin’s functions, file and clipboard access, data processing, update source, and license rests with its author. The fact that a plugin can be discovered or installed through the Xelun plugin store does not mean that we guarantee its conduct or assume the original author’s responsibilities.
+
 ## Article 7. User Content and Public Replay Sharing
 
 7.1 Users retain the rights they lawfully hold in their User Content. This Agreement does not transfer ownership of User Content to us.
@@ -97,6 +99,8 @@ Users must not:
 8.4 Session refresh, native client launch and runtime acquisition, avatars, updates, the store, Discord presence, cloud hosting, and similar functions depend on third-party services. Third parties may change interfaces, authentication policies, access restrictions, or discontinue services, causing corresponding features to change or become unavailable.
 
 8.5 The relationship between the user and a third-party service is governed by that party’s own terms and privacy policy, including the rules of a Minecraft server selected by the user. This Agreement does not alter existing rights and obligations between the user and a third party.
+
+8.6 When Badlion Client is launched, Xelun may run a Lunar Electron headless host managed by the Launcher and use the currently selected Lunar account to complete Minecraft, Lunar Client, and Badlion Client session authentication. To complete authentication and launch, necessary account, session, and network information is sent directly to third-party services such as Microsoft, Xbox, Mojang, Lunar Authenticator, and Badlion Messenger as described in the Privacy Policy. By choosing to launch Badlion Client, the user authorizes the data transmissions necessary for that launch; subsequent processing by those services is governed by their own policies. The headless host is not a persistent background service and terminates automatically after the Badlion Client process closes; the host also ends itself synchronously if Xelun has already exited.
 
 ## Article 9. Updates, Store, and Network Features
 

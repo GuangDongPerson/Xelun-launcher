@@ -1,6 +1,6 @@
 # Xelun Launcher and Bundled Plugins Privacy Policy
 
-**Version:** 2.0  
+**Version:** 2.1  
 **Effective Date:** December 15, 2026  
 **Last Updated:** December 15, 2026
 
@@ -16,7 +16,7 @@ We follow the principles of data minimization, specified purpose, local-first pr
 
 This Policy applies to:
 
-1. **Xelun Launcher**, including client detection, account selection and direct launch, saved-server status checks and quick join, plugin management and injection, settings, updates, logging, replay uploading, and the optional MCP Server feature;
+1. **Xelun Launcher**, including client detection, account selection and direct launch, the managed Badlion headless host and Lunar/Badlion session authentication, saved-server status checks and quick join, plugin management and injection, settings, updates, logging, replay uploading, and the optional MCP Server feature;
 2. **BridgeTap (plugin ID: `bridgetap`)**, which reads and analyzes in-game bridging data and displays a HUD in the game window;
 3. **Chat Commands (plugin ID: `chat-commands`)**, which locally dispatches registered in-game slash commands;
 4. **BridgeTap Replays & Islands (plugin ID: `bridgetap-replays`)**, which records, plays, imports, exports, and manages replay and island files.
@@ -51,23 +51,28 @@ Except where otherwise required by law, we process information according to the 
 | --- | --- | --- | --- |
 | Configuration and preferences | Theme, language, color palette, custom background file, window and update options, plugin switches, selected launch client, MCP settings, and similar preferences | Save and restore user settings | No |
 | Client and runtime environment | Process names and IDs, window titles, foreground state, installation or executable paths for Badlion Client, Lunar Client, and Lunar Electron, path cache in `client-launch.json`, game directory, launch configuration, version information, and running state | Discover launchable clients, reuse saved paths, determine whether injection is possible, launch the game, and display live status | No |
-| Account and session information | Player name, UUID, avatar URL, selected account identifier, access token, refresh token, and expiration time stored in Lunar Client’s local account file for directly launching Lunar Client or launching Badlion Client through Lunar Electron | Display the current and selectable accounts, switch the account to launch, launch the client directly, and refresh the session with official Microsoft/Xbox/Minecraft services when necessary | No; tokens are not provided to the developer, MCP tools, or the renderer; session refreshes go directly to official services, and tokens needed for client launch are provided only to the local native client launcher |
+| Account and session information | Player name, UUID, avatar URL, selected account identifier, access token, refresh token, and expiration time stored in Lunar Client’s local account file, plus temporary Lunar/Badlion session credentials created for a Badlion launch | Display the current and selectable accounts, switch the account to launch, launch the client directly, refresh the Minecraft session, and prove the current account identity to Lunar, Mojang, and Badlion authentication services | No, not to developer servers; data needed for a Badlion launch is sent directly to the third-party authentication services described in Sections 3.2 and 5, or provided to the local native launcher module |
 | Playtime data | Date, game process start and exit times, and cumulative daily playtime | Display actual playtime for today and the previous seven days | No |
 | Saved-server information | Contents read from `servers.dat` in the game directory selected by Lunar Electron’s configuration, including server labels, host names or IP addresses, and ports; status data such as MOTD, server icon, player counts, version, and latency; local icons cached in `server-icons` | Show saved servers in their original order, display online status, replace cached icons when information changes, and pass a selected address to quick join | No; status checks connect directly from the user’s device to the selected game server |
-| Logs and diagnostics | Launcher logs, each plugin’s own logs, injector logs, client-launch logs, error information, some file paths, process and window names, plugin status, and network errors | Troubleshoot issues, display runtime status, and export diagnostic logs | No; only if the user voluntarily shares logs |
+| Logs and diagnostics | Launcher logs, each plugin’s own logs, injector logs, client-launch logs, diagnostic identifiers such as account display names and UUIDs, error information, some file paths, process and window names, plugin status, and network errors; authentication tokens themselves are not written to these logs | Troubleshoot issues, display runtime status, and export diagnostic logs | No; only if the user voluntarily shares logs |
 | User-selected local files | Custom theme images, imported plugin JARs, imported `.btreplay` or `.btisland` files, and user-exported or backed-up files | Apply themes, install plugins, manage replays, and save user-requested exports | No, except for replay uploads |
 | MCP interaction data | Plugin lists, plugin and Launcher configuration, status, events, and parameters submitted through MCP tools | Allow the connected AI Agent or automation client to read or modify permitted local Launcher capabilities after the user explicitly enables MCP | Not by default; received by the MCP client only when configured and connected by the user |
 
 ### 3.2 Special Notice on Login Credentials
 
-When directly launching Lunar Client or launching Badlion Client through Lunar Electron’s native launcher module, the Launcher may read the user name, UUID, access token, and refresh token from Lunar Client’s local `accounts.json`. This information is used only to:
+When directly launching Lunar Client or launching Badlion Client through Lunar Electron’s native launcher module, the Launcher reads the user name, UUID, access token, and refresh token from Lunar Client’s local `accounts.json`. This information is used only to:
 
-1. identify available accounts and display the selected account;
-2. request a session refresh directly from the official Microsoft, Xbox, and Minecraft authentication services when a token is close to expiration or launch fails;
-3. pass a valid token to the Lunar Client game process as a local launch argument, or provide the selected account’s authentication data to the Lunar Electron/Badlion Client native module in a temporary local launch process when launching Badlion Client; and
-4. write a refreshed token back to Lunar Client’s existing local account file when necessary.
+1. identify available accounts and display the selected account, or update the selected account identifier when the user switches accounts;
+2. request a session refresh directly from the official Microsoft, Xbox, and Minecraft authentication services when a token is close to expiration or Lunar Client launch requires a refresh;
+3. pass a valid token to the Lunar Client game process as a local launch argument; or
+4. when launching Badlion Client, let the local Lunar Electron headless host created by the Launcher authenticate the selected account as follows:
+   - establish an encrypted connection to Lunar Authenticator (`wss://authenticator.lunarclientprod.com/launcher-v3`), read the Minecraft encryption challenge, and register the current Minecraft session with the Mojang session server (`sessionserver.mojang.com/session/minecraft/join`);
+   - after the encrypted handshake, receive a temporary Lunar session token from Lunar Authenticator and hold it only in process memory;
+   - connect to Badlion Owl Messenger (`wss://owlmessenger.badlion.net/socket.io/`), submit the temporary Lunar session token, and receive a Badlion JWT; the request enables `fill_ip`, so Badlion may fill source-IP information from the network connection;
+   - pass the validated Badlion JWT to the local `launcher.node` interface `native.setJWT`, and provide encrypted Minecraft account data to the local `newMicrosoftOAuth` native interface for the remaining launch steps; and
+5. write refreshed Minecraft access tokens, refresh tokens, and expiration times back to Lunar Client’s existing local account file when necessary, and create an `accounts.json.bak` backup in the same directory before an account switch or token refresh.
 
-Login tokens are sensitive personal information. The Launcher does not proactively include tokens in Launcher logs, plugin configuration, MCP results, avatar requests, or uploaded replay files. How tokens are stored and encrypted in the local account file and who can access them depend on Lunar Client and Windows user-account permissions. The Launcher does not reduce the protections already applied by Lunar Client.
+These authentication exchanges are made directly from the user’s device to the relevant third-party services and do not pass through developer-operated servers. Login tokens, temporary Lunar session tokens, and Badlion JWTs are sensitive personal information. The Launcher does not proactively write these credentials into Launcher logs, plugin configuration, MCP results, avatar requests, or uploaded replay files; authentication diagnostics record only event markers, success status, and Boolean presence indicators. The headless host uses the temporary Lunar session token and Badlion JWT in memory only, and they are discarded when that host exits. How tokens are stored and encrypted in the local account file and its `.json.bak` backup, and who can access them, depend on Lunar Client and Windows user-account permissions. The Launcher does not reduce the protections already applied by Lunar Client.
 
 ### 3.3 Network Information Automatically Received by Servers
 
@@ -115,8 +120,9 @@ We do not sell user personal information. Information is sent to the following r
 
 | Scenario | Information sent | Recipient | Trigger and purpose |
 | --- | --- | --- | --- |
-| Minecraft session refresh | Refresh token, session identifiers, and authentication request content | Official Microsoft, Xbox, and Minecraft authentication domains, including `login.live.com`, `auth.xboxlive.com`, `xsts.auth.xboxlive.com`, and `api.minecraftservices.com` | Direct communication with official services when the user launches Lunar Client or Badlion Client and the token needs refreshing |
-| Lunar Client / Badlion Client native launch and quick join | Display information for the selected account, authentication token or encrypted account data, client version and launch configuration, and selected server address | Lunar Client, Badlion Client, and the Lunar Electron native launcher module on the user’s device, together with their official authentication, update, and runtime-dependency services | When the user starts a client or double-clicks a server for quick join; the Launcher developer does not receive this data |
+| Minecraft session refresh | Refresh token, session identifiers, and authentication request content | Official Microsoft, Xbox, and Minecraft authentication domains, including `login.live.com`, `auth.xboxlive.com`, `xsts.auth.xboxlive.com`, and `api.minecraftservices.com` | Direct communication with official services when Lunar Client is launched directly and the session needs refreshing, or when an authentication interface used during Badlion launch requires a refresh |
+| Badlion headless session authentication | Minecraft account display name and UUID, session-registration and authentication handshake data derived from the access token, the temporary Lunar session token, Badlion JWT, and network address information associated with Badlion’s `fill_ip` request | Lunar Authenticator (`authenticator.lunarclientprod.com`), the Mojang session server (`sessionserver.mojang.com`), and Badlion Owl Messenger (`owlmessenger.badlion.net`) | When the user chooses to launch Badlion Client, the headless host on the user’s device completes Lunar Client session proof and Badlion token exchange directly; the Launcher developer does not receive this data |
+| Lunar Client / Badlion Client local native launch and quick join | Display information for the selected account, encrypted account data, client version and launch configuration, and selected server address | Lunar Client, Badlion Client, and the Lunar Electron native launcher module on the user’s device, together with their official update and runtime-dependency services | When the user starts a client or double-clicks a server for quick join; the Launcher developer does not receive this data |
 | Saved-server status checks | Host name or IP address, port, Minecraft status handshake, source IP address, and connection time | The Minecraft server saved in `servers.dat` that the user selects for refresh | When the user opens and refreshes the server list; the request is sent directly from the user’s device to that server |
 | Launcher update checks and downloads | IP address, User-Agent, and request path; no additional user configuration is uploaded for downloads | GitHub and optional mirror proxies `GH-Proxy.org`, `chenc.dev`, and `ghp.keleyaa.com` | When the user manually checks, enables automatic checks, or downloads an update |
 | Plugin store | IP address, User-Agent, and request path; the selected plugin JAR is downloaded during installation | GitHub and similar GitHub mirror proxies | When the user opens the store, refreshes the catalogue, checks versions, or installs a plugin |
@@ -132,7 +138,7 @@ After an upload completes, the service generates a viewing link containing a uni
 
 ### 5.2 Third-Party Processing and Cross-Border Transfers
 
-GitHub, Microsoft, Discord, Vercel, Alibaba Cloud, and mirror services may be located outside mainland China, and a Minecraft server selected for status checking or quick join may also be in another jurisdiction. Network requests described above may therefore involve cross-border data transfers. These entities may retain network logs and security records under the laws of their respective jurisdictions. We send only the data necessary to deliver the requested function and do not provide Launcher settings or the local replay library to these services; during a direct client launch, authentication tokens are handled only by the native client module on the user’s device under that client’s own mechanisms.
+GitHub, Microsoft, Mojang, Lunar Client, Badlion, Discord, Vercel, Alibaba Cloud, and mirror services may be located outside mainland China, and a Minecraft server selected for status checking or quick join may also be in another jurisdiction. Network requests described above may therefore involve cross-border data transfers. These entities may retain network logs and security records under the laws of their respective jurisdictions. We send, or enable the sending of, only the data necessary to deliver the requested function and do not provide Launcher settings or the local replay library to these services; when Badlion Client is launched, authentication data is sent directly to the Lunar, Mojang, and Badlion services described above and is subsequently processed under each service’s own policies.
 
 The subsequent processing of information by third parties is governed by their own privacy policies and security measures. We encourage users to review the relevant privacy policies before using the corresponding services.
 
@@ -146,10 +152,11 @@ Where required by applicable law, by a lawful request from a court or competent 
 | --- | --- | --- |
 | View process and foreground-window information | Discover Badlion Client, Lunar Client, and Java game windows and inspect the foreground target as requested by MCP | Used only for the local list when injection is not requested; users can reduce use by not injecting or not enabling automatic injection |
 | Read local files and installation directories | Locate game clients, Lunar Electron, the client-path cache, account configuration, `servers.dat`, cached server icons, plugins, replays, islands, logs, and theme images | Access is limited to directories needed for the feature; users may delete local data at any time |
-| Write local files and configuration | Save settings, statistics, logs, themes, plugins, plugin configuration, the client-path cache, cached server icons, account selection, and replays | Users can avoid the corresponding writes by not enabling the relevant function |
+| Write local files and configuration | Save settings, statistics, logs, themes, plugins, plugin configuration, the client-path cache, cached server icons, account selection, Lunar account backups, and replays | Users can avoid the corresponding writes by not enabling the relevant function |
 | Inject code into a running Java game process | Load BridgeTap, Chat Commands, and BridgeTap Replays to provide local HUD, command handling, and replay features | Users can disable automatic injection, disable a plugin, or avoid using injection |
-| Network access | Client launch and runtime acquisition, saved-server status checks, updates, plugin store, avatars, official session refresh, Discord, replay upload, and MCP | Network functions are triggered by settings or user actions; users may restrict them with a firewall |
+| Network access | Client launch and runtime acquisition, Minecraft session refresh, Lunar/Badlion session authentication, saved-server status checks, updates, plugin store, avatars, Discord, replay upload, and MCP | Network functions are triggered by settings or user actions; users may restrict them with a firewall |
 | Launch local programs | Launch the selected Lunar Client, Badlion Client, or Lunar Electron | Triggered only by a user click or the automatic-launch setting |
+| Manage a managed child process | Start the Lunar Electron headless host to launch Badlion Client and terminate that host after Badlion exits, either from the parent process or from the host itself | Triggered only by a Badlion launch; the host is not a persistent background service |
 | Write a current-user startup entry | Register a current-user startup entry when the user enables “Launch on startup” | Can be disabled in Launcher settings or Windows startup items |
 | Clipboard access | Write content explicitly requested by the user, such as replay share links or diagnostic information | The Launcher does not read clipboard history or perform background clipboard collection |
 | Open the system browser or File Explorer | Open external links, author pages, replay viewer pages, or file locations | Triggered only by the relevant user-clicked button |
@@ -174,7 +181,8 @@ The principal local data locations include:
 5. `%LOCALAPPDATA%\Xelun\client-launch.json`: the selected launch client and cached Lunar Electron executable path;
 6. `%LOCALAPPDATA%\Xelun\server-icons\`: a server-icon cache named with SHA-256 hashes of server addresses;
 7. the game client configuration directory: `servers.dat`, BridgeTap’s `bridgetap.properties`, local statistics, and history;
-8. the Lunar Client/account configuration directory: the user’s existing `settings/game/accounts.json`, game configuration, and runtime data. The Launcher reads or writes only files necessary for launch, account selection, and quick join.
+8. the Lunar Client/account configuration directory: the user’s existing `settings/game/accounts.json`, the `accounts.json.bak` backup created before an account switch or token refresh, game configuration, and runtime data. The Launcher reads or writes only files necessary for launch, account selection, session authentication, and quick join; and
+9. `%LOCALAPPDATA%\Xelun\runtime\badlion-headless-host.js`: the Badlion headless launch and session-authentication script written by the current version; it contains no user tokens.
 
 These locations are stored under the permissions of the current Windows user. The Launcher does not additionally apply full-disk encryption. Security depends on the Windows user account, disk encryption, and file-access controls. Users should enable a Windows sign-in password, device encryption, and reliable malware protection.
 
@@ -184,7 +192,8 @@ These locations are stored under the permissions of the current Windows user. Th
 2. Ordinary logs are retained until the user deletes or clears them or uninstalls the application. The current version does not promise a fixed automatic expiration period for all local logs.
 3. BridgeTap Replays retains replays marked as protected or imported by the user. For ordinary automatic recordings that are neither protected nor imported, when the number exceeds 50, the oldest recordings are deleted first. The user may manually delete any remaining recordings.
 4. Island files and replays manually saved or imported by the user remain until the user deletes them.
-5. Deleting the Launcher executable does not necessarily remove data in `%APPDATA%\Xelun` or `%LOCALAPPDATA%\Xelun`. For complete removal, users should also delete those directories and the BridgeTap configuration and statistics files in the game client directory.
+5. Temporary Lunar session tokens and Badlion JWTs remain only in headless-host memory and are discarded when the host exits. Refreshed Minecraft tokens and `accounts.json.bak` backups follow the retention rules of Lunar Client’s local account file until overwritten, migrated, or deleted by the user.
+6. Deleting the Launcher executable does not necessarily remove data in `%APPDATA%\Xelun` or `%LOCALAPPDATA%\Xelun`. For complete removal, users should also delete those directories and the BridgeTap configuration and statistics files in the game client directory.
 
 ### 7.3 Retention of Uploaded Replays
 
@@ -209,7 +218,8 @@ We adopt technical and organizational measures appropriate to the current projec
 7. isolating plugin and management data by user directory and plugin directory so ordinary third-party plugins cannot read a built-in plugin’s private implementation through public interfaces; and
 8. keeping security and error logs local so users can decide whether to export or provide them;
 9. redacting recognizable sensitive content such as tokens, UUIDs, IP addresses, local user names, and email addresses from exported logs by default; raw contents are exported only after the user affirmatively selects that option. Whether or not sensitive content is included, an archive may still contain local paths, server host names, plugin data, or other information that cannot be identified reliably; the interface warns users not to share it publicly and recommends sending it privately to the developer for troubleshooting; and
-10. writing a server icon into the cache only after PNG signature and size validation, and naming cache files with a digest of the server address rather than the server label or a raw path.
+10. writing a server icon into the cache only after PNG signature and size validation, and naming cache files with a digest of the server address rather than the server label or a raw path;
+11. keeping temporary Lunar tokens and Badlion JWTs used for Badlion authentication only in headless-host memory rather than Launcher configuration or authentication logs; authentication callback logs record only Boolean diagnostics such as whether a token exists.
 
 No technical measure can guarantee absolute security. If a data security incident affecting users is identified, we will take reasonable measures appropriate to the incident, including restricting access, fixing vulnerabilities, releasing updates, and notifying affected parties where appropriate.
 
@@ -235,7 +245,7 @@ Users may directly modify Launcher settings, account selection, themes, plugin c
 Users may:
 
 1. delete replays, islands, imported images, and plugin data in the Launcher;
-2. delete local logs, configuration, plugin directories, `client-launch.json`, `server-icons`, and plugin log directories in File Explorer;
+2. delete local logs, configuration, plugin directories, `client-launch.json`, `server-icons`, plugin log directories, and the `accounts.json.bak` file in the Lunar account directory in File Explorer;
 3. disable and stop the MCP Server and delete related local session records;
 4. disable or bypass automatic recording and delete unprotected replays; and
 5. request deletion of a file still stored in the replay service through the contact information in Section 11.

@@ -75,8 +75,11 @@ fn run() -> Result<(), String> {
         // 顺便脱离控制台：这里反正要多一次分配，而分配回来的正是这个无窗口二进制想避免的东西。
         command.creation_flags(0x0000_0008 | 0x0800_0000);
     }
+    // The launcher lives under `%LOCALAPPDATA%\Xelun`, but its working directory must not pin that
+    // tree. Windows keeps a process CWD referenced independently of open file handles, so a helper
+    // or updater later sees the whole Xelun folder as occupied even after the launcher exits.
     command
-        .current_dir(&target)
+        .current_dir(std::env::temp_dir())
         .spawn()
         .map_err(|error| format!("cannot start the app: {error}"))?;
     Ok(())

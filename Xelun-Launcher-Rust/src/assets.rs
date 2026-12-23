@@ -501,16 +501,43 @@ mod tests {
             assert!(text.len() > 10_000, "{name} is unexpectedly short");
             assert!(text.contains("2902505215@qq.com"), "{name} lacks contact email");
             assert!(
-                text.lines().take(8).any(|line| line.contains("2.0")),
-                "{name} lacks legal version 2.0"
+                text.lines().take(8).any(|line| line.contains("2.1")),
+                "{name} lacks legal version 2.1"
             );
             assert!(text.contains("client-launch.json"), "{name} lacks launch-path disclosure");
             assert!(text.contains("server-icons"), "{name} lacks server-icon cache disclosure");
             assert!(text.contains("servers.dat"), "{name} lacks saved-server disclosure");
+            if name.starts_with("privacy-policy") {
+                assert!(
+                    text.contains("authenticator.lunarclientprod.com"),
+                    "{name} lacks Lunar authentication disclosure"
+                );
+                assert!(
+                    text.contains("owlmessenger.badlion.net"),
+                    "{name} lacks Badlion session-exchange disclosure"
+                );
+                assert!(
+                    text.contains("sessionserver.mojang.com"),
+                    "{name} lacks Mojang session disclosure"
+                );
+                assert!(
+                    text.contains("accounts.json.bak"),
+                    "{name} lacks account-backup disclosure"
+                );
+            } else {
+                assert!(
+                    text.contains("Lunar Authenticator") && text.contains("Badlion Messenger"),
+                    "{name} lacks third-party session-authentication disclosure"
+                );
+                assert!(
+                    text.contains("headless host") || text.contains("无头宿主"),
+                    "{name} lacks managed-host lifecycle disclosure"
+                );
+            }
             let embedded = super::read(&format!("renderer/legal/{name}")).unwrap();
             assert!(!embedded.is_empty(), "{name} is not embedded");
         }
-        assert_eq!(crate::state::LEGAL_DOCUMENT_VERSION, 2);
+        assert_eq!(crate::state::LEGAL_DOCUMENT_VERSION, 3);
         assert_eq!(super::mime_for("legal/document.md"), "text/markdown; charset=utf-8");
         let html = fs::read_to_string(root.join("assets/renderer/index.html")).unwrap();
         let app = fs::read_to_string(root.join("assets/renderer/scripts/app.js")).unwrap();

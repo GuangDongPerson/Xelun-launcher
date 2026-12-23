@@ -1,6 +1,6 @@
 # Xelun 启动器及内置插件隐私政策
 
-**版本：** 2.0  
+**版本：** 2.1  
 **生效日期：** 2026 年 12 月 15 日  
 **最后更新：** 2026 年 12 月 15 日
 
@@ -16,7 +16,7 @@ Xelun 启动器是一款适用于 Minecraft 1.8.9 的桌面辅助工具。本政
 
 本政策适用于：
 
-1. **Xelun 启动器本体**，包括客户端检测、账号选择与直接启动、已保存服务器列表的状态查询和快速加入、插件管理与注入、设置、更新、日志、回放上传和可选的 MCP Server 功能；
+1. **Xelun 启动器本体**，包括客户端检测、账号选择与直接启动、Badlion 受管理无头宿主及 Lunar/Badlion 会话认证、已保存服务器列表的状态查询和快速加入、插件管理与注入、设置、更新、日志、回放上传和可选的 MCP Server 功能；
 2. **BridgeTap（插件 ID：`bridgetap`）**，用于读取和分析游戏内的搭路数据并在游戏窗口中显示 HUD；
 3. **Chat Commands（插件 ID：`chat-commands`）**，用于在客户端本地统一分发游戏内斜杠指令；
 4. **BridgeTap Replays & Islands（插件 ID：`bridgetap-replays`）**，用于录制、播放、导入、导出和管理回放及岛屿文件。
@@ -51,23 +51,28 @@ Lunar Client、Badlion Client、Lunar Electron、Minecraft、用户选择的 Min
 | --- | --- | --- | --- |
 | 配置与偏好设置 | 主题、语言、颜色方案、自定义背景文件、窗口和更新选项、插件开关、所选的启动客户端、MCP 设置等 | 保存并恢复用户设置 | 否 |
 | 客户端与运行环境信息 | 进程名称和进程 ID、窗口标题、前台状态、Badlion Client、Lunar Client 与 Lunar Electron 的安装或可执行文件路径、`client-launch.json` 中的路径缓存、游戏目录、启动配置、版本信息和运行状态 | 发现可启动客户端、复用已保存路径、判断能否注入、启动游戏及显示实时状态 | 否 |
-| 账号与登录会话信息 | Lunar Client 本地账号文件中已登录的玩家名、UUID、头像地址、所选账号标识，以及用于直接启动 Lunar Client 或通过 Lunar Electron 启动 Badlion Client 的访问令牌、刷新令牌和到期时间 | 展示当前及可选账号、切换启动账号、直接启动客户端，以及在必要时向微软/Xbox/Minecraft 官方服务刷新会话 | 否；令牌不会提供给开发者、MCP 工具或渲染层；会话刷新请求直接发往官方服务，客户端启动所需令牌仅交给本机客户端原生启动模块 |
+| 账号与登录会话信息 | Lunar Client 本地账号文件中已登录的玩家名、UUID、头像地址、所选账号标识、访问令牌、刷新令牌和到期时间，以及为 Badlion 启动临时生成的 Lunar/Badlion 会话凭证 | 展示当前及可选账号、切换启动账号、直接启动客户端、刷新 Minecraft 会话，以及向 Lunar Authenticator、Mojang 和 Badlion 认证服务证明当前账号身份 | 否，不发送至开发者服务器；Badlion 启动时所需数据会按第 3.2 节和第 5 节所述直接发送至相应第三方认证服务，或交给本机原生启动模块 |
 | 游玩时长数据 | 日期、游戏进程启动时间、退出时间和每日累计时长 | 显示今日及最近七天的真实游玩时长 | 否 |
 | 已保存服务器信息 | 从 Lunar Electron 配置所指向的游戏目录中读取的 `servers.dat` 内容，包括服务器备注名、主机名或 IP、端口；状态查询返回的 MOTD、服务器图标、在线人数、版本和延迟；`server-icons` 目录中的本地图标缓存 | 按原顺序展示已保存服务器、显示在线状态、在信息变化时替换缓存图标，并将选定地址用于快速加入 | 否；状态查询由用户设备直接连接所选游戏服务器 |
-| 日志与诊断数据 | 启动器运行日志、各插件自身日志、注入器日志、客户端启动日志、错误信息、部分文件路径、进程与窗口名称、插件状态和网络错误 | 排查故障、向用户显示运行状态和导出诊断日志 | 否；仅在用户主动分享日志时由用户自行提供 |
+| 日志与诊断数据 | 启动器运行日志、各插件自身日志、注入器日志、客户端启动日志、账号显示名和 UUID 等诊断标识、错误信息、部分文件路径、进程与窗口名称、插件状态和网络错误；认证令牌本身不写入这些日志 | 排查故障、向用户显示运行状态和导出诊断日志 | 否；仅在用户主动分享日志时由用户自行提供 |
 | 用户选择的本地文件 | 自定义主题图片、导入的插件 JAR、导入的 `.btreplay` 或 `.btisland` 文件，以及用户导出或备份的文件 | 应用主题、安装插件、管理回放和保存用户主动导出的结果 | 否，回放上传除外 |
 | MCP 交互数据 | 插件列表、插件与启动器配置、状态、事件和用户通过 MCP 工具提交的参数 | 在用户明确启用后，允许所连接的 AI Agent 或自动化客户端读取或修改本地启动器能力 | 默认不发送；仅在用户配置并连接 MCP 客户端时由该客户端接收 |
 
 ### 3.2 登录凭据的特别说明
 
-直接启动 Lunar Client，或通过 Lunar Electron 的原生启动模块启动 Badlion Client 时，启动器可能读取 Lunar Client 本地 `accounts.json` 中的用户名、UUID、访问令牌和刷新令牌。上述信息仅用于：
+直接启动 Lunar Client，或通过 Lunar Electron 的原生启动模块启动 Badlion Client 时，启动器会读取 Lunar Client 本地 `accounts.json` 中的用户名、UUID、访问令牌和刷新令牌。上述信息仅用于：
 
-1. 判断可用账号并展示所选账号；
-2. 在令牌接近过期或启动失败时，直接向 Microsoft、Xbox 和 Minecraft 官方认证服务请求刷新；
-3. 直接启动 Lunar Client 时将有效令牌作为本地启动参数传给游戏进程；启动 Badlion Client 时，仅在本机临时启动进程中把所选账号的认证信息交给 Lunar Electron/Badlion Client 的原生模块完成认证和启动；
-4. 在必要时将刷新后的令牌写回 Lunar Client 原有的本地账号文件。
+1. 判断可用账号并展示所选账号，或在用户切换账号时更新所选账号标识；
+2. 在令牌接近过期或 Lunar Client 启动需要刷新时，直接向 Microsoft、Xbox 和 Minecraft 官方认证服务请求刷新；
+3. 直接启动 Lunar Client 时，将有效令牌作为本地启动参数传给游戏进程；
+4. 启动 Badlion Client 时，由启动器创建的本机 Lunar Electron 无头宿主使用所选账号完成以下认证流程：
+   - 与 Lunar Authenticator（`wss://authenticator.lunarclientprod.com/launcher-v3`）建立加密连接，读取 Minecraft 加密挑战并向 Mojang 会话服务器（`sessionserver.mojang.com/session/minecraft/join`）登记当前 Minecraft 会话；
+   - 在完成加密握手后，从 Lunar Authenticator 接收临时 Lunar 会话令牌，并仅在进程内存中持有该令牌；
+   - 连接 Badlion Owl Messenger（`wss://owlmessenger.badlion.net/socket.io/`），提交临时 Lunar 会话令牌并接收 Badlion JWT；该请求启用 `fill_ip` 参数，使 Badlion 服务可能根据网络连接填充来源 IP 信息；
+   - 将通过账号和会话一致性校验的 Badlion JWT 交给本机 `launcher.node` 的 `native.setJWT`，并将加密后的 Minecraft 账号数据交给本机 `newMicrosoftOAuth` 原生接口完成后续启动；
+5. 在必要时将刷新后的 Minecraft 访问令牌、刷新令牌和到期时间写回 Lunar Client 原有的本地账号文件，并在账号切换或令牌刷新前于同目录生成 `accounts.json.bak` 备份。
 
-登录令牌属于敏感个人信息。启动器不会主动将令牌包含在启动器日志、插件配置、MCP 返回结果、头像请求或回放上传内容中。令牌在本地账号文件中的保存方式、加密状态和访问权限取决于 Lunar Client 及 Windows 用户账户权限，启动器不会降低其原有保护。
+上述认证交换均由用户设备直接连接相应第三方服务，不经过开发者运营的服务器。登录令牌、临时 Lunar 会话令牌和 Badlion JWT 属于敏感个人信息。启动器不会主动将这些凭证写入启动器日志、插件配置、MCP 返回结果、头像请求或回放上传内容；认证诊断只记录事件标记、是否成功或令牌存在性等布尔结果。临时 Lunar 会话令牌与 Badlion JWT 由无头宿主在内存中使用，并随宿主进程退出而丢弃。令牌在本地账号文件及其 `.json.bak` 备份中的保存方式、加密状态和访问权限取决于 Lunar Client 及 Windows 用户账户权限，启动器不会降低其原有保护。
 
 ### 3.3 自动获得的网络信息
 
@@ -115,8 +120,9 @@ Lunar Client、Badlion Client、Lunar Electron、Minecraft、用户选择的 Min
 
 | 场景 | 发送的信息 | 接收方 | 触发方式与目的 |
 | --- | --- | --- | --- |
-| Minecraft 登录会话刷新 | 刷新令牌、会话标识及认证请求内容 | Microsoft、Xbox、Minecraft 官方认证域名（包括 `login.live.com`、`auth.xboxlive.com`、`xsts.auth.xboxlive.com`、`api.minecraftservices.com`） | 用户启动 Lunar Client 或 Badlion Client 且令牌需要刷新时，直接与官方服务通信 |
-| Lunar Client / Badlion Client 原生启动与快速加入 | 所选账号的显示信息、认证所需令牌或加密后的账号数据、客户端版本与启动配置、所选服务器地址 | 用户本机上的 Lunar Client、Badlion Client、Lunar Electron 原生启动模块及其官方认证、更新和运行依赖服务 | 用户点击启动客户端，或双击服务器以快速加入时；启动器开发者不接收该等数据 |
+| Minecraft 登录会话刷新 | 刷新令牌、会话标识及认证请求内容 | Microsoft、Xbox、Minecraft 官方认证域名（包括 `login.live.com`、`auth.xboxlive.com`、`xsts.auth.xboxlive.com`、`api.minecraftservices.com`） | 用户直接启动 Lunar Client 且会话需要刷新，或 Badlion 启动过程中的认证接口要求刷新时，直接与官方服务通信 |
+| Badlion 无头会话认证 | Minecraft 账号显示名、UUID、访问令牌参与生成的认证握手和会话加入请求、临时 Lunar 会话令牌、Badlion JWT，以及 Badlion `fill_ip` 请求关联的网络地址 | Lunar Authenticator（`authenticator.lunarclientprod.com`）、Mojang 会话服务器（`sessionserver.mojang.com`）、Badlion Owl Messenger（`owlmessenger.badlion.net`） | 用户选择启动 Badlion Client 时，直接由用户设备上的无头宿主完成 Lunar Client 会话证明和 Badlion 令牌交换；启动器开发者不接收该等数据 |
+| Lunar Client / Badlion Client 本机原生启动与快速加入 | 所选账号的显示信息、加密后的账号数据、客户端版本与启动配置、所选服务器地址 | 用户本机上的 Lunar Client、Badlion Client、Lunar Electron 原生启动模块及其官方更新和运行依赖服务 | 用户点击启动客户端，或双击服务器以快速加入时；启动器开发者不接收该等数据 |
 | 已保存服务器状态查询 | 所选服务器的主机名或 IP、端口、Minecraft 状态握手、查询来源 IP 和连接时间 | 用户在 `servers.dat` 中保存并主动选择刷新的 Minecraft 服务器 | 用户打开服务器列表并刷新状态时；查询由用户设备直接发往该服务器 |
 | 启动器更新检查与下载 | IP 地址、User-Agent、请求路径；下载时不额外上传用户配置 | GitHub 及可选的镜像代理 `GH-Proxy.org`、`chenc.dev`、`ghp.keleyaa.com` | 用户手动检查、启用自动检查或下载更新时 |
 | 插件商店 | IP 地址、User-Agent、请求路径；安装时下载所选插件 JAR | GitHub 及同类 GitHub 镜像代理 | 用户打开商店、刷新目录、查询版本或选择安装插件时 |
@@ -132,7 +138,7 @@ Lunar Client、Badlion Client、Lunar Electron、Minecraft、用户选择的 Min
 
 ### 5.2 第三方处理与跨境传输
 
-GitHub、Microsoft、Discord、Vercel、阿里云及镜像服务可能位于中国大陆境外，用户选择查询或加入的 Minecraft 服务器也可能位于其他司法辖区，因此上述联网请求可能涉及数据跨境传输。相关主体可能根据其所在司法辖区保存网络日志和安全记录。我们仅发送完成相应功能所必需的数据，不向这些服务提供启动器设置或本地回放库；直接启动客户端时，认证令牌仅由用户本机客户端原生模块按客户端自身机制处理。
+GitHub、Microsoft、Mojang、Lunar Client、Badlion、Discord、Vercel、阿里云及镜像服务可能位于中国大陆境外，用户选择查询或加入的 Minecraft 服务器也可能位于其他司法辖区，因此上述联网请求可能涉及数据跨境传输。相关主体可能根据其所在司法辖区保存网络日志和安全记录。我们仅发送或促成发送完成相应功能所必需的数据，不向这些服务提供启动器设置或本地回放库；启动 Badlion Client 时，认证数据会直接发送至上述 Lunar、Mojang 和 Badlion 服务，其后续处理受各服务自身政策约束。
 
 第三方对信息的后续处理受其自身隐私政策和安全措施约束。我们建议用户在使用相关功能前阅读对应服务的隐私政策。
 
@@ -146,10 +152,11 @@ GitHub、Microsoft、Discord、Vercel、阿里云及镜像服务可能位于中�
 | --- | --- | --- |
 | 查看进程与前台窗口信息 | 发现 Badlion Client、Lunar Client 和 Java 游戏窗口，按 MCP 要求检查前台目标 | 不注入时仅用于本地列表；可通过不启动注入、不启用自动检测减少使用 |
 | 读取本地文件和安装目录 | 查找游戏客户端、Lunar Electron、客户端路径缓存、账号配置、`servers.dat`、服务器图标缓存、插件、回放、岛屿、日志和主题图片 | 仅访问功能所需目录；用户可随时删除本地数据 |
-| 写入本地文件和配置 | 保存设置、统计、日志、主题、插件、插件配置、客户端路径缓存、服务器图标缓存、账号选择及回放 | 不启用相关功能即可避免对应写入 |
+| 写入本地文件和配置 | 保存设置、统计、日志、主题、插件、插件配置、客户端路径缓存、服务器图标缓存、账号选择、Lunar 账号备份及回放 | 不启用相关功能即可避免对应写入 |
 | 向运行中的 Java 游戏进程注入代码 | 加载 BridgeTap、Chat Commands 和 BridgeTap Replays，实现本地 HUD、指令处理和回放 | 用户可关闭自动注入、禁用插件或不使用注入功能 |
-| 网络访问 | 客户端启动与运行时获取、已保存服务器状态查询、更新、插件商店、头像、官方会话刷新、Discord、回放上传和 MCP | 各联网功能由设置或用户操作触发；可使用系统防火墙限制 |
+| 网络访问 | 客户端启动与运行时获取、Minecraft 会话刷新、Lunar/Badlion 会话认证、已保存服务器状态查询、更新、插件商店、头像、Discord、回放上传和 MCP | 各联网功能由设置或用户操作触发；可使用系统防火墙限制 |
 | 启动本地程序 | 启动用户选择的 Lunar Client、Badlion Client 或 Lunar Electron | 仅由用户点击或自动启动设置触发 |
+| 管理受管理的子进程 | 启动 Lunar Electron 无头宿主以启动 Badlion Client；在 Badlion 关闭后由父进程或宿主自身终止该宿主 | 仅在启动 Badlion 时触发；宿主不是常驻后台服务 |
 | 写入当前用户启动项 | 在用户启用“开机启动”时登记当前用户启动项 | 可在启动器设置或 Windows 启动项中关闭 |
 | 剪贴板 | 在用户复制回放分享链接或诊断信息时写入用户明确要求复制的内容 | 启动器不读取剪贴板历史，不进行后台剪贴板采集 |
 | 调用系统浏览器与资源管理器 | 打开外部链接、作者页面、回放查看页，或定位本地文件 | 仅由用户点击相关按钮触发 |
@@ -174,7 +181,8 @@ MCP Server 默认关闭，默认监听地址为 `127.0.0.1`。开启后，获得
 5. `%LOCALAPPDATA%\Xelun\client-launch.json`：所选启动客户端与 Lunar Electron 可执行文件路径缓存；
 6. `%LOCALAPPDATA%\Xelun\server-icons\`：以服务器地址的 SHA-256 值命名的服务器图标缓存；
 7. 游戏客户端配置目录：`servers.dat`、BridgeTap 的 `bridgetap.properties` 及本地统计和历史记录；
-8. Lunar Client/账号配置目录：用户原有 `settings/game/accounts.json`、游戏配置和运行数据。启动器仅读写启动、账号选择和快速加入功能所必需的文件。
+8. Lunar Client/账号配置目录：用户原有 `settings/game/accounts.json`、账号切换或令牌刷新前生成的 `accounts.json.bak`、游戏配置和运行数据。启动器仅读写启动、账号选择、会话认证和快速加入功能所必需的文件；
+9. `%LOCALAPPDATA%\Xelun\runtime\badlion-headless-host.js`：当前版本写入的 Badlion 无头启动与会话认证脚本，其中不包含用户令牌。
 
 上述位置均以当前 Windows 用户权限保存，未由启动器额外实施全盘加密。其安全性依赖 Windows 用户账户、磁盘加密和文件访问控制。建议用户启用 Windows 登录密码、设备加密和可靠的恶意软件防护。
 
@@ -184,7 +192,8 @@ MCP Server 默认关闭，默认监听地址为 `127.0.0.1`。开启后，获得
 2. 普通日志保存至用户手动删除、清理日志或卸载应用。当前版本未承诺对所有本地日志提供固定自动过期期限。
 3. BridgeTap Replays 会保留用户标记为保护或导入的回放；对于未保护、未导入的普通自动录制，插件在数量超过 50 条时优先删除最早的录制。用户可随时手动删除剩余文件。
 4. 岛屿文件、用户手动保存或导入的回放会一直保存至用户删除。
-5. 删除启动器可执行文件不一定清除 `%APPDATA%\Xelun` 和 `%LOCALAPPDATA%\Xelun` 中的数据；如需彻底清除，应同时删除上述目录和游戏客户端中的 BridgeTap 配置、统计文件。
+5. 临时 Lunar 会话令牌和 Badlion JWT 仅在无头宿主内存中使用，随宿主进程退出而丢弃；刷新后的 Minecraft 令牌及 `accounts.json.bak` 备份按 Lunar Client 本地账号文件的保留方式保存，直至被覆盖、迁移或由用户删除。
+6. 删除启动器可执行文件不一定清除 `%APPDATA%\Xelun` 和 `%LOCALAPPDATA%\Xelun` 中的数据；如需彻底清除，应同时删除上述目录和游戏客户端中的 BridgeTap 配置、统计文件。
 
 ### 7.3 上传回放的保存期限
 
@@ -209,7 +218,8 @@ MCP Server 默认关闭，默认监听地址为 `127.0.0.1`。开启后，获得
 7. 插件与管理数据按用户目录和插件目录隔离，普通第三方插件不能通过公开接口读取内置插件的私有实现；
 8. 安全日志与错误日志仅保存在本地，用户可自主决定是否导出和提供；
 9. 日志导出默认对可识别的令牌、UUID、IP、本地用户名、邮箱等信息进行本地脱敏；只有用户主动选择后才会改为导出原始内容。无论是否选择包含敏感内容，导出包仍可能残留本地路径、服务器主机名、插件数据或其他无法可靠识别的信息，界面会提示用户不要公开分享，并建议仅私发给开发者用于排查；
-10. 服务器图标仅在通过 PNG 签名和大小校验后写入缓存，缓存文件名使用服务器地址摘要，不直接使用服务器备注名或路径。
+10. 服务器图标仅在通过 PNG 签名和大小校验后写入缓存，缓存文件名使用服务器地址摘要，不直接使用服务器备注名或路径；
+11. Badlion 会话认证的临时 Lunar 令牌和 Badlion JWT 仅保留在无头宿主内存中，不写入启动器配置或认证日志；认证回调日志仅记录令牌是否存在等布尔诊断结果。
 
 任何技术措施均不能保证绝对安全。若发现可能影响用户的数据安全事件，我们将根据事件性质采取限制访问、修复漏洞、发布更新和在适当范围内通知等合理措施。
 
@@ -235,7 +245,7 @@ MCP Server 默认关闭，默认监听地址为 `127.0.0.1`。开启后，获得
 用户可以：
 
 1. 在启动器中删除回放、岛屿、导入图片和插件数据；
-2. 在资源管理器中删除本地日志、配置、插件目录、`client-launch.json`、`server-icons` 及插件日志目录；
+2. 在资源管理器中删除本地日志、配置、插件目录、`client-launch.json`、`server-icons`、插件日志目录，以及 Lunar 账号目录中的 `accounts.json.bak`；
 3. 关闭并停止 MCP Server，删除其会话相关本地记录；
 4. 关闭并绕过自动录制，删除未受保护回放；
 5. 对仍保存在回放服务中的上传文件，通过本政策第十一部分所列联系方式提出删除请求。

@@ -2,6 +2,18 @@
 
 All notable changes to the launcher are recorded below. This first part is English-only; the corresponding Chinese text follows in the second part.
 
+## [2.1.6] - 2026-12-15
+
+### Changed
+
+- Changed the portable launcher and Badlion headless host so neither process uses `%LOCALAPPDATA%\Xelun` as its working directory, preventing stale directory locks after the game exits.
+- Updated the User Agreement and Privacy Policy to version 2.1 to disclose the direct Lunar/Mojang/Badlion session-authentication exchange, transient session credentials, Lunar account backups, managed headless-host lifecycle, and the boundary between built-in and third-party plugins.
+
+### Fixed
+
+- Fixed Lunar Client session authentication and Badlion JWT exchange before Badlion startup, including the encrypted Lunar Authenticator handshake, Mojang session registration, Badlion Messenger exchange, and `native.setJWT` confirmation.
+- Fixed `Lunar Client.exe` remaining after Badlion exits: when Xelun is running, its Rust parent terminates the exact headless-host child after `minecraft_stop` or disappearance of the game process; the host also synchronously terminates itself from the `minecraft_stop` callback, so cleanup still occurs when Xelun has already been closed.
+
 ## \[2.1.5] - 2026-12-15
 
 ### Added
@@ -707,6 +719,18 @@ All notable changes to the launcher are recorded below. This first part is Engli
 # Xelun 启动器变更记录
 
 以下为与前半部分英文逐版本对应的中文说明。
+
+## [2.1.6] - 2026-12-15
+
+### 变更
+
+- 调整便携启动器与 Badlion 无头宿主的工作目录，使两者都不再使用 `%LOCALAPPDATA%\Xelun`，避免游戏退出后残留目录占用。
+- 将用户协议和隐私政策更新为 2.1，补充说明 Lunar/Mojang/Badlion 直接会话认证交换、临时会话凭证、Lunar 账号备份、受管理无头宿主生命周期，以及内置插件与第三方插件之间的责任边界。
+
+### 修复
+
+- 修复 Badlion 启动前的 Lunar Client 会话认证与 Badlion JWT 交换，包括 Lunar Authenticator 加密握手、Mojang 会话登记、Badlion Messenger 交换及 `native.setJWT` 成功回执校验。
+- 修复 Badlion 退出后 `Lunar Client.exe` 残留的问题：Xelun 仍在运行时，Rust 父进程在收到 `minecraft_stop` 或确认游戏进程消失后终止对应无头宿主；宿主还会在 `minecraft_stop` 回调中同步结束自身，因此即使 Xelun 已经退出也能完成回收。
 
 ## \[2.1.5] - 2026-12-22
 

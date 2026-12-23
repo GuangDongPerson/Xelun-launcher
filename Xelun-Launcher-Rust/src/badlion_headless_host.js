@@ -146,6 +146,8 @@ try {
     'getJavaDir',
     'setAdditionalArgs',
     'messageBroker',
+    'sendScreenshot',
+    'setJWT',
     'checkForJavaVersion',
     'hasOptifineInstalled',
     'installOptifine',
@@ -231,6 +233,401 @@ function encryptAccount(entry) {
   return cipher.update(payload, 'utf8', 'base64') + cipher.final('base64');
 }
 
+const AUTHENTICATOR_URL = 'wss://authenticator.lunarclientprod.com/launcher-v3';
+const BADLION_MESSENGER_URL =
+  'wss://owlmessenger.badlion.net/socket.io/?EIO=3&transport=websocket';
+
+function encodeVarint(value) {
+  const bytes = [];
+  let current = BigInt(value);
+  do {
+    let byte = Number(current & 0x7fn);
+    current >>= 7n;
+    if (current) byte |= 0x80;
+    bytes.push(byte);
+  } while (current);
+  return Buffer.from(bytes);
+}
+
+function protoField(number, value) {
+  const data = Buffer.isBuffer(value) ? value : Buffer.from(value, 'utf8');
+  return Buffer.concat([
+    encodeVarint((number << 3) | 2),
+    encodeVarint(data.length),
+    data,
+  ]);
+}
+
+function decodeVarint(buffer, start) {
+  let value = 0;
+  let shift = 0;
+  let offset = start;
+  while (offset < buffer.length) {
+    const byte = buffer[offset++];
+    value += (byte & 0x7f) * (2 ** shift);
+    if (!(byte & 0x80)) break;
+    shift += 7;
+  }
+  return { value, offset };
+}
+
+function parseProtoFields(buffer) {
+  const fields = [];
+  let offset = 0;
+  while (offset < buffer.length) {
+    const tag = decodeVarint(buffer, offset);
+    offset = tag.offset;
+    const number = tag.value >>> 3;
+    const wire = tag.value & 7;
+    if (wire === 0) {
+      const decoded = decodeVarint(buffer, offset);
+      offset = decoded.offset;
+      fields.push({ number, wire, value: decoded.value });
+    } else if (wire === 1) {
+      fields.push({ number, wire, value: buffer.subarray(offset, offset + 8) });
+      offset += 8;
+    } else if (wire === 2) {
+      const length = decodeVarint(buffer, offset);
+      offset = length.offset;
+      fields.push({
+        number,
+        wire,
+        value: buffer.subarray(offset, offset + length.value),
+      });
+      offset += length.value;
+    } else if (wire === 5) {
+      fields.push({ number, wire, value: buffer.subarray(offset, offset + 4) });
+      offset += 4;
+    } else {
+      throw new Error('Unsupported unexpected protobuf field');
+    }
+  }
+  return fields;
+}
+
+function protoBytes(fields, number) {
+  const field = fields.find((candidate) => candidate.number === number);
+  return field && Buffer.isBuffer(field.value) ? field.value : null;
+}
+
+function buildAuthenticatorHello(entry) {
+  const uuid = BigInt('0x' + entry.minecraftProfile.id);
+  const high = Buffer.alloc(8);
+  const low = Buffer.alloc(8);
+  high.writeBigUInt64BE(uuid >> 64n);
+  low.writeBigUInt64BE(uuid & 0xffffffffffffffffn);
+  const uuidMessage = Buffer.concat([
+    Buffer.from([0x09]),
+    Buffer.from(high).reverse(),
+    Buffer.from([0x11]),
+    Buffer.from(low).reverse(),
+  ]);
+  const identity = Buffer.concat([
+    protoField(1, uuidMessage),
+    protoField(2, entry.minecraftProfile.name),
+  ]);
+  const hello = Buffer.concat([
+    protoField(1, identity),
+    protoField(2, 'LAUNCHER_WEBSOCKET'),
+  ]);
+  return protoField(1, hello);
+}
+
+function minecraftServerHash(sharedSecret, publicKey) {
+  const digest = crypto.createHash('sha1')
+    .update(sharedSecret)
+    .update(publicKey)
+    .digest();
+  let value = BigInt('0x' + digest.toString('hex'));
+  if (digest[0] & 0x80) value -= 1n << 160n;
+  return value.toString(16);
+}
+
+function rsaPkcs1Encrypt(publicKeyPem, data) {
+  const key = crypto.createPublicKey(publicKeyPem);
+  const modulusLength = Math.ceil(key.asymmetricKeyDetails.modulusLength / 8);
+  const paddingLength = modulusLength - data.length - 3;
+  if (paddingLength < 8) {
+    throw new Error('RSA payload is too large');
+  }
+  let padding = crypto.randomBytes(paddingLength);
+  while (padding.includes(0)) {
+    padding = crypto.randomBytes(paddingLength);
+  }
+  const block = Buffer.concat([
+    Buffer.from([0, 2]),
+    padding,
+    Buffer.from([0]),
+    data,
+  ]);
+  return crypto.publicEncrypt(
+    { key, padding: crypto.constants.RSA_NO_PADDING },
+    block,
+  );
+}
+
+function decodeJwtPayload(token) {
+  const parts = String(token).split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed JWT');
+  }
+  return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+}
+
+function acquireLunarClientToken(entry) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let stage = 0;
+    let sharedSecret = null;
+    const socket = new WebSocket(AUTHENTICATOR_URL, {
+      headers: {
+        Accept: '*/*',
+        'Accept-Language': '*',
+        'Sec-Fetch-Mode': 'websocket',
+        'User-Agent': 'node',
+        Pragma: 'no-cache',
+        'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'br, gzip, deflate',
+      },
+    });
+    socket.binaryType = 'arraybuffer';
+
+    const finish = (error, token) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        socket.close();
+      } catch {}
+      if (error) {
+        reject(error);
+      } else {
+        resolve(token);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish(nativeError(
+        'badlion-session-timeout',
+        'TIMEOUT',
+        'AUTHENTICATOR_TIMEOUT',
+      ));
+    }, 45000);
+
+    socket.addEventListener('open', () => {
+      try {
+        socket.send(buildAuthenticatorHello(entry));
+      } catch (error) {
+        finish(error);
+      }
+    });
+
+    socket.addEventListener('message', async (event) => {
+      try {
+        const message = Buffer.from(event.data);
+        const outer = parseProtoFields(message);
+
+        if (stage === 0) {
+          const outerMessage = protoBytes(outer, 1);
+          if (!outerMessage) {
+            throw new Error('Missing authenticator encryption request');
+          }
+          const request = parseProtoFields(outerMessage);
+          const publicKey = protoBytes(request, 1);
+          const challenge = protoBytes(request, 2);
+          if (!publicKey || !challenge) {
+            throw new Error('Incomplete authenticator encryption request');
+          }
+
+          sharedSecret = crypto.randomBytes(16);
+          const serverId = minecraftServerHash(sharedSecret, publicKey);
+          const joinResponse = await fetch(
+            'https://sessionserver.mojang.com/session/minecraft/join',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'User-Agent': 'Lunar Client Launcher v3.8.10-ow',
+              },
+              body: JSON.stringify({
+                accessToken: entry.accessToken,
+                selectedProfile: entry.minecraftProfile.id,
+                serverId,
+              }),
+            },
+          );
+          if (!joinResponse.ok) {
+            throw new Error('Minecraft session join failed');
+          }
+
+          const publicKeyPem = [
+            '-----BEGIN PUBLIC KEY-----',
+            publicKey.toString('base64').match(/.{1,64}/g).join('\n'),
+            '-----END PUBLIC KEY-----',
+            '',
+          ].join('\n');
+          const encryptedSecret = rsaPkcs1Encrypt(publicKeyPem, sharedSecret);
+          const encryptedChallenge = rsaPkcs1Encrypt(publicKeyPem, challenge);
+          const encryptionResponse = Buffer.concat([
+            protoField(1, encryptedSecret),
+            protoField(2, encryptedChallenge),
+          ]);
+          stage = 1;
+          socket.send(protoField(2, encryptionResponse));
+          return;
+        }
+
+        const outerMessage = protoBytes(outer, 2) || protoBytes(outer, 1);
+        if (!outerMessage) {
+          throw new Error('Missing authenticator success response');
+        }
+        const success = parseProtoFields(outerMessage);
+        const encryptedJwt = protoBytes(success, 2);
+        if (!encryptedJwt || encryptedJwt.length < 29) {
+          throw new Error('Missing encrypted Lunar token');
+        }
+        const iv = encryptedJwt.subarray(0, 12);
+        const tag = encryptedJwt.subarray(encryptedJwt.length - 16);
+        const ciphertext = encryptedJwt.subarray(12, encryptedJwt.length - 16);
+        const decipher = crypto.createDecipheriv('aes-128-gcm', sharedSecret, iv);
+        decipher.setAuthTag(tag);
+        const token = Buffer.concat([decipher.update(ciphertext), decipher.final()])
+          .toString('utf8');
+        decodeJwtPayload(token);
+        finish(null, token);
+      } catch (error) {
+        finish(error);
+      }
+    });
+
+    socket.addEventListener('error', () => {
+      finish(new Error('Authenticator connection failed'));
+    });
+    socket.addEventListener('close', (event) => {
+      if (!settled) {
+        finish(new Error(
+          'Authenticator closed before issuing a token (' + (event.code || 'unknown') + ')',
+        ));
+      }
+    });
+  });
+}
+
+function exchangeLunarTokenForBadlion(lunarToken, entry) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let badlionJwt = '';
+    const uid = crypto.randomUUID();
+    const socket = new WebSocket(BADLION_MESSENGER_URL);
+
+    const finish = (error, jwt) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        socket.close();
+      } catch {}
+      if (error) {
+        reject(error);
+      } else {
+        resolve(jwt);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish(nativeError(
+        'badlion-session-timeout',
+        'TIMEOUT',
+        'BADLION_SESSION_TIMEOUT',
+      ));
+    }, 45000);
+
+    socket.addEventListener('message', (event) => {
+      const text = String(event.data);
+      if (text === '40') {
+        socket.send('42' + JSON.stringify([
+          'grpc',
+          {
+            event: 'auth-Auth-moonsworthAuth',
+            uid,
+            payload: {
+              $type: 'auth.MoonsworthAuthRequest',
+              jwt: lunarToken,
+              fill_ip: true,
+            },
+          },
+        ]));
+        return;
+      }
+
+      const match = text.match(/^42(\[.*)$/s);
+      if (!match) return;
+      let packet;
+      try {
+        packet = JSON.parse(match[1]);
+      } catch {
+        return;
+      }
+
+      if (packet[0] === 'grpc' && packet[1]?.uid === uid) {
+        const result = packet[1].payload;
+        if (!result?.success || typeof result.jwt !== 'string') {
+          finish(nativeError(
+            'badlion-session-failed',
+            result?.error || 'TOKEN_EXCHANGE_FAILED',
+            'BADLION_TOKEN_EXCHANGE_FAILED',
+          ));
+          return;
+        }
+        badlionJwt = result.jwt;
+        socket.send('42' + JSON.stringify(['auth', { jwt: badlionJwt }]));
+        return;
+      }
+
+      if (packet[0] === 'auth' && badlionJwt) {
+        try {
+          const payload = decodeJwtPayload(badlionJwt);
+          const accountUuid = String(entry.minecraftProfile.id)
+            .replace(/-/g, '')
+            .toLowerCase();
+          const sessionUuid = String(payload.uuid || '')
+            .replace(/-/g, '')
+            .toLowerCase();
+          if (!payload.ticket ||
+              payload.usingLunarClient !== true ||
+              payload.username !== entry.minecraftProfile.name ||
+              sessionUuid !== accountUuid ||
+              packet[1]?.failure_reason) {
+            throw new Error('Badlion session validation failed');
+          }
+          finish(null, badlionJwt);
+        } catch (error) {
+          finish(error);
+        }
+      }
+    });
+
+    socket.addEventListener('error', () => {
+      finish(new Error('Badlion session connection failed'));
+    });
+    socket.addEventListener('close', (event) => {
+      if (!settled) {
+        finish(new Error(
+          'Badlion session closed before authentication (' + (event.code || 'unknown') + ')',
+        ));
+      }
+    });
+  });
+}
+
+async function acquireBadlionJwt(entry) {
+  const lunarToken = await acquireLunarClientToken(entry);
+  log('Lunar Client session acquired');
+  const badlionJwt = await exchangeLunarTokenForBadlion(lunarToken, entry);
+  log('Badlion session acquired');
+  return badlionJwt;
+}
+
 function callbackSummary(name, value) {
   if (name === 'newMicrosoftOAuth' && typeof value === 'string') {
     try {
@@ -313,7 +710,56 @@ let gameStopped = false;
 let launchCompleted = false;
 let launchCode;
 let launchAccepted = false;
+let launchAcceptedAt = 0;
+let clientSeenOpen = false;
 let missedClientChecks = 0;
+let hostExiting = false;
+let keepAlive = null;
+const CLIENT_CLOSE_POLL_MS = 1000;
+const CLIENT_CLOSE_MISSED_LIMIT = 3;
+const CLIENT_START_TIMEOUT_MS = 90000;
+
+function forceHostExit(reason) {
+  if (hostExiting) return;
+  hostExiting = true;
+  log('headless host forced exit', 'reason=' + reason);
+  if (keepAlive) {
+    clearInterval(keepAlive);
+    keepAlive = null;
+  }
+  // This may execute inside `launcher.node`'s messageBroker callback. That native callback can stay
+  // blocked after returning, which prevents every timer and normal event-loop exit path from
+  // running. Terminate the current Electron-as-Node host synchronously instead; it must not depend
+  // on Xelun still being alive to enforce the shutdown from its Rust parent.
+  try {
+    process.kill(process.pid, 'SIGKILL');
+  } catch (error) {
+    log(
+      'forced process.kill failed',
+      String(error && (error.stack || error.message || error) || error).slice(0, 500),
+    );
+    process.exit(0);
+  }
+}
+
+function rejectLegacyCopyImageRequest() {
+  log(
+    'BROKER event=copy-image reached host; host clipboard fallback is disabled; ' +
+    'enable the Badlion Screenshot COPY fix plugin',
+  );
+  try {
+    // Reachable only when the plugin hook was not loaded. Fail immediately instead of
+    // waiting through the game's five gRPC retries.
+    native.sendScreenshot(false, (result) => {
+      log('BROKER legacy copy-image rejected', result);
+    });
+  } catch (error) {
+    log(
+      'BROKER legacy copy-image rejection failed',
+      String(error && (error.stack || error.message || error) || error).slice(0, 1000),
+    );
+  }
+}
 
 function handleBrokerMessage(raw) {
   let message = raw;
@@ -333,7 +779,9 @@ function handleBrokerMessage(raw) {
   } else if (event === 'minecraft_stop') {
     gameStopped = true;
     log('BROKER event=minecraft_stop');
-    setTimeout(() => process.exit(0), 1200);
+    forceHostExit('minecraft_stop');
+  } else if (event === 'copy-image') {
+    rejectLegacyCopyImageRequest();
   } else {
     log('BROKER', typeof raw === 'string' ? raw.slice(0, 500) : raw);
   }
@@ -343,6 +791,7 @@ function handleBrokerMessage(raw) {
   progress('account');
   const account = selectAccount();
   const entry = account.entry;
+  const badlionJwt = await acquireBadlionJwt(entry);
   const expiry = decodeJwtExpiry(entry.accessToken);
   log('start', process.version, process.execPath);
   log('account', account.id, entry.username, entry.minecraftProfile.id,
@@ -444,6 +893,15 @@ function handleBrokerMessage(raw) {
     throw nativeError('badlion-auth-failed', rawCode, 'BADLION_AUTHENTICATION_FAILED');
   }
 
+  const jwtAccepted = await waitOneCallback(
+    'setJWT',
+    (callback) => native.setJWT(badlionJwt, callback),
+    30000,
+  );
+  if (!jwtAccepted) {
+    throw nativeError('badlion-jwt-failed', jwtAccepted, 'BADLION_JWT_REJECTED');
+  }
+
   progress('java');
   const javaVerifyCode = await waitTwoCallbacks(
     'checkForJavaVersion',
@@ -541,6 +999,7 @@ function handleBrokerMessage(raw) {
       const numericCode = Number(code);
       if (numericCode === 0 || BADLION_LAUNCH_NONFATAL.has(String(numericCode))) {
         launchAccepted = true;
+        launchAcceptedAt = Date.now();
         return;
       }
       const mapped = BADLION_LAUNCH_CODES[String(numericCode)] || [
@@ -553,7 +1012,7 @@ function handleBrokerMessage(raw) {
     quickJoin,
   );
 
-  const keepAlive = setInterval(() => {
+  keepAlive = setInterval(() => {
     let open = false;
     try {
       open = !!native.isClientOpen();
@@ -568,25 +1027,45 @@ function handleBrokerMessage(raw) {
       'launchCompleted=' + launchCompleted,
       'launchCode=' + launchCode,
       'launchAccepted=' + launchAccepted,
+      'clientSeenOpen=' + clientSeenOpen,
     );
-    if (open && launchAccepted) {
-      progress('success');
-    }
-    if ((gameStarted || launchAccepted) && !open) {
-      missedClientChecks += 1;
-      if (missedClientChecks >= 4) {
-        log('client closed; exiting headless host');
-        clearInterval(keepAlive);
-        process.exit(0);
-      }
-    } else {
+    if (open && (launchAccepted || gameStarted)) {
+      clientSeenOpen = true;
       missedClientChecks = 0;
+      if (launchAccepted && !gameStopped) {
+        progress('success');
+      }
+      return;
     }
-  }, 15000);
+
+    // `launchAccepted` alone only means the native launcher accepted the request. Do not treat the
+    // short interval before Minecraft appears as a closure. Once the game has produced its broker
+    // start event or `isClientOpen()` has observed it, three consecutive negative polls are enough
+    // to release every log/runtime handle held by this host.
+    const observedClient = gameStarted || (launchAccepted && clientSeenOpen);
+    if (observedClient && !open) {
+      missedClientChecks += 1;
+      if (missedClientChecks >= CLIENT_CLOSE_MISSED_LIMIT) {
+        forceHostExit('client-closed');
+      }
+      return;
+    }
+
+    missedClientChecks = 0;
+    if (launchAccepted && !clientSeenOpen && !gameStarted &&
+        launchAcceptedAt > 0 && Date.now() - launchAcceptedAt >= CLIENT_START_TIMEOUT_MS) {
+      forceHostExit('client-never-opened');
+    }
+  }, CLIENT_CLOSE_POLL_MS);
 
   const shutdown = () => {
     log('shutdown requested');
-    clearInterval(keepAlive);
+    if (keepAlive) {
+      clearInterval(keepAlive);
+      keepAlive = null;
+    }
+    if (hostExiting) return;
+    hostExiting = true;
     try {
       if (typeof native.closeClient === 'function') {
         native.closeClient(() => process.exit(0));
