@@ -80,7 +80,7 @@ python scripts/make-portable.py          # -> dist/Xelun-Launcher-<版本>.exe�
 
 ## 安装
 
-1.打开[版本2.1.6](https://github.com/GuangDongPerson/bridgetap-launcher/releases/latest)。  
+1.打开[版本2.1.7](https://github.com/GuangDongPerson/bridgetap-launcher/releases/latest)。  
 2. 使用 **Java 8** 或更高版本启动 *Badlion/Lunar Client*。  
 3.等待启动器检测到游戏进程。  
 4. 单击“开始启动”按钮或等待启动器自动启动（需要在设置中启用“自动启动”）  
