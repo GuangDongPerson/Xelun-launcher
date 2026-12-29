@@ -2,6 +2,39 @@
 
 All notable changes to the launcher are recorded below. This first part is English-only; the corresponding Chinese text follows in the second part.
 
+## [2.1.7] - 2026-12-15
+
+### Added
+
+- Added the native Mainland China update source at `https://bridgetap.bond/xelun/`, including its static update feed, direct release-asset and checksum paths, a direct network path that bypasses system proxies, and fallback to GitHub.
+- Added concurrent update checks against GitHub Releases and `bridgetap.bond`, checksum-first downloads with SHA-256 fetched by GET, segmented multi-connection downloads for large direct assets, and streaming fallback.
+- Added Alibaba Cloud ESA human-verification handling to updater downloads: challenge detection for HTML/403/429/503 responses, an in-app verification page, WebView2/verification cookie merging, retry and cancel handling, and localized verification messages.
+- Added shared BridgeTap HUD text methods with an explicit GUI-to-device-pixel scale and a live pixel-font mode query for other plugins.
+- Added resource-pack reload detection and a fingerprint fallback so the BridgeTap HUD reloads the active game font instead of keeping the sheet decoded at startup.
+
+### Changed
+
+- Aligned BridgeTap HUD game-font rendering with Minecraft 1.8.9: exact 256-slot `ascii.png` mapping, alpha-only glyph advance measurement, Unicode pages for characters outside the mapping, and native 8 GUI-pixel cells; Replays now uses 8px cells in game-font mode while keeping 9px for system fonts, with line-height-based control centering.
+- Updated the plugin deployment contract and Plugin Specification to v2.2.3 for dynamic plugin counts, the shared HUD text/scale-isolation interface, Minecraft 1.8.9 game-font parity and resource-pack reload invalidation.
+- Changed updater route presentation and probing: the Mainland China route is pinned second, and mirror speed tests use a 4 MiB sample, 64 KiB warm-up, 3-second limit and first-byte latency.
+- Changed built-in plugin seeding and version handling: identical versions are content-compared, test builds replace stale bundled copies while releases preserve store/manual copies, version parsing accepts `v` and `-test-N`, and dependency errors show the actual launcher version.
+- Changed the User Agreement and Privacy Policy to version 2.3 and disclosed the `bridgetap.bond` Mainland China update source, modern Microsoft OAuth refresh endpoint, update-download human verification and Cookie handling, and unified BridgeTap configuration path.
+
+### Fixed
+
+- Fixed game-font rendering of special characters (`»`, `°`, `±`, CP437/Greek/math symbols) and Chinese/non-ASCII characters, including refreshing the cached font when resource packs reload.
+- Fixed BLC game-font oversized letter spacing and Replays text looking blurred or flattened; the BridgeTap Library screen also remains at 1.00x regardless of HUD scale.
+- Fixed Replays panel, keystrokes and timeline disappearing on BLC while the BridgeTap HUD was active by restoring the real window viewport and keeping the main framebuffer bound after `updateDisplay` hooks.
+- Fixed `showBridgeVelocity` (`tick -1`) coordinate pairs repeating the current tick and using the Z coordinate on axis X; missing samples now show `n/a`.
+- Fixed HUD frame-rate loss and game-font HUD disappearance by caching prepared lines, measurements, formatted entries, glyph atlases and per-line display lists, adding an FBO panel texture cache, and removing per-frame GL queries and allocations.
+- Fixed remaining Island Overlay frame-rate loss by caching each translucent block in its own display list, removing the per-frame GL buffer query, full attribute-stack push and per-frame model lookup, sorting translucents in place, using raw per-frame GL state updates, and restoring model-renderer state only during list compilation.
+- Fixed Chat Commands `run_command`, `suggest_command` and `hoverEvent` events failing when BridgeTap is not loaded by building components through the game's own chat serializer.
+- Fixed Lunar token-refresh failures and alternate-account Badlion launch failures through legacy/modern OAuth flow selection, snake_case token response parsing, rotated refresh-token persistence, pre-launch refresh for both clients, and more specific Badlion session-validation diagnostics.
+
+### Removed
+
+- Removed the fixed 8-plugin and 32-slot ceilings from the injector inventory, payload, `bootstrap.ini` parsing and hook tables.
+
 ## [2.1.6] - 2026-12-15
 
 ### Changed
@@ -719,6 +752,40 @@ All notable changes to the launcher are recorded below. This first part is Engli
 # Xelun 启动器变更记录
 
 以下为与前半部分英文逐版本对应的中文说明。
+
+## [2.1.7] - 2026-12-15
+
+### 新增
+
+- 新增 `https://bridgetap.bond/xelun/` 中国大陆原生更新源，包含静态更新信息、直连发布文件和校验文件路径、绕过系统代理的直连网络路径以及 GitHub 回退。
+- 新增 GitHub Releases 与 `bridgetap.bond` 两路并发更新检查、通过 GET 读取 SHA-256 的校验优先下载、大文件多连接分段下载以及流式回退。
+- 新增更新器对阿里云 ESA 人机验证的处理：识别 HTML/403/429/503 挑战、在内置页面中打开验证页、合并 WebView2 与验证 Cookie、重试/取消处理以及本地化提示。
+- 新增 BridgeTap HUD 供其他插件调用的显式 GUI→设备像素比例文字接口，以及实时查询当前是否为游戏字体模式的能力。
+- 新增资源包重载检测与内容指纹回退，使 BridgeTap HUD 在材质包重载后重新读取当前游戏字体，而不继续使用启动时解码的旧字库。
+
+### 变更
+
+- 将 BridgeTap HUD 的游戏字体渲染对齐 Minecraft 1.8.9：使用完整的 256 槽 `ascii.png` 映射、仅按 alpha 通道测量字宽、映射表外字符使用 Unicode 页、保持原生 8 GUI 像素格；Replays 在游戏字体模式下使用 8px 字格、系统字体模式保持 9px，并按实测行高居中控件。
+- 更新插件部署契约与插件规范至 v2.2.3，覆盖动态插件数量、共享 HUD 文字与缩放隔离接口、Minecraft 1.8.9 游戏字体对齐以及资源包重载缓存失效规则。
+- 调整更新线路展示与测速：中国大陆线路固定排第二；测速使用 4 MiB 样本、64 KiB 预热、3 秒上限以及首字节延迟。
+- 调整内置插件播种与版本处理：相同版本会比较 JAR 内容，测试版替换陈旧内置副本、正式版保留商店/手动安装副本；版本解析支持 `v` 前缀与 `-test-N` 后缀，依赖报错显示真实启动器版本。
+- 将用户协议与隐私政策更新至 2.3，并补充披露 `bridgetap.bond` 中国大陆更新源、现代 Microsoft OAuth 刷新端点、更新下载的人机验证与 Cookie 处理，以及 BridgeTap 统一配置路径。
+
+### 修复
+
+- 修复游戏字体模式下 `»`、`°`、`±`、CP437/希腊/数学符号以及中文等非 ASCII 字符显示错误的问题，并在资源包重载后自动刷新字体缓存。
+- 修复 BLC 游戏字体字距过大、Replays 字体发虚发扁的问题；BridgeTap Library 界面也始终保持在 1.00x，不随 HUD 缩放变化。
+- 修复 BLC 下 BridgeTap HUD 启用时 Replays 面板、按键显示与时间线消失的问题：恢复真实窗口视口，并在 `updateDisplay` 钩子后保持主帧缓冲绑定。
+- 修复起跳前坐标（`tick -1`）错误重复当前 tick、以及在 X 轴上仍显示 Z 轴坐标的问题；无上一 tick 样本时显示 `n/a`。
+- 修复 HUD 掉帧与游戏字体模式下 HUD 消失的问题：缓存已排版行、测量结果、格式化条目、字形图集和逐行显示列表，增加面板 FBO 纹理缓存，并移除每帧 GL 查询与重复分配。
+- 修复岛屿覆盖层剩余掉帧：将每个半透明方块缓存为独立显示列表，移除每帧 GL 缓冲区查询、完整属性栈压入和逐帧模型查找，原地排序半透明方块，逐帧使用原始 GL 状态更新，并仅在编译列表时恢复模型渲染状态。
+- 修复未加载 BridgeTap 时 Chat Commands 的 `run_command`、`suggest_command` 与 `hoverEvent` 不可用的问题：改用游戏自身聊天组件序列化器构造组件。
+- 修复 Lunar 令牌刷新失败和小号启动 Badlion 失败的问题：按旧版/现代 OAuth 流程选择刷新链路、接受 snake_case 令牌响应、持久化轮换后的 refresh token、启动前刷新双端账号，并细化 Badlion 会话校验诊断。
+
+### 移除
+
+- 移除注入器清单、载荷、`bootstrap.ini` 解析与钩子表中的 8 个插件和 32 个槽位固定上限。
+
 
 ## [2.1.6] - 2026-12-15
 
