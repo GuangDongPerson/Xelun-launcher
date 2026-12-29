@@ -593,12 +593,20 @@ function exchangeLunarTokenForBadlion(lunarToken, entry) {
           const sessionUuid = String(payload.uuid || '')
             .replace(/-/g, '')
             .toLowerCase();
-          if (!payload.ticket ||
-              payload.usingLunarClient !== true ||
-              payload.username !== entry.minecraftProfile.name ||
-              sessionUuid !== accountUuid ||
-              packet[1]?.failure_reason) {
-            throw new Error('Badlion session validation failed');
+          const failureReason = packet[1]?.failure_reason;
+          const validationFailures = [];
+          if (payload.usingLunarClient !== true) validationFailures.push('not-lunar');
+          if (payload.username !== entry.minecraftProfile.name) validationFailures.push('username-mismatch');
+          if (sessionUuid !== accountUuid) validationFailures.push('uuid-mismatch');
+          if (failureReason) {
+            validationFailures.push(
+              'server:' + String(failureReason).replace(/\s+/g, ' ').slice(0, 120),
+            );
+          }
+          if (validationFailures.length) {
+            throw new Error(
+              'Badlion session validation failed (' + validationFailures.join(', ') + ')',
+            );
           }
           finish(null, badlionJwt);
         } catch (error) {

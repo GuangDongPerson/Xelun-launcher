@@ -251,7 +251,11 @@ fn install(jar: &Path, dir: &Path, id: &str, raw: &Value) -> Result<(), String> 
 /// Put the built-in plugins in place. Returns a report for `launcher.log`.
 /// 把内置插件安置到位。返回一份给 `launcher.log` 的报告。
 pub fn seed(exe_dir: &Path) -> Value {
-    seed_at(exe_dir, &plugins::root())
+    seed_at_policy(
+        exe_dir,
+        &plugins::root(),
+        env!("CARGO_PKG_VERSION").contains("-test-"),
+    )
 }
 
 /// The same, with the plugin folder spelled out.
@@ -265,6 +269,10 @@ pub fn seed(exe_dir: &Path) -> Value {
 /// <p>与 [`seed`] 拆开是为了能对着临时目录跑：下面那张判断表正是这个模块的全部意义，而它没法靠读
 /// 代码来验证。生产走 [`plugins::root`]；测试传一个临时目录，然后看结果。
 fn seed_at(exe_dir: &Path, root: &Path) -> Value {
+    seed_at_policy(exe_dir, root, false)
+}
+
+fn seed_at_policy(exe_dir: &Path, root: &Path, test_build: bool) -> Value {
     let vendor = exe_dir.join("vendor").join("launcher");
     let root = root.to_path_buf();
     let mut ledger = read_ledger(&root);
@@ -309,17 +317,9 @@ fn seed_at(exe_dir: &Path, root: &Path) -> Value {
         let reason = match (&installed, &recorded) {
             (None, None) => Some("first-run"),
             (None, Some(_)) => None,
-            // The jar is the one we ship — but the descriptor copy beside it is what the list shows,
-            // and it may still be a leftover from a build that aged out years of versions ago. A
-            // matching version used to end the decision here, which made that stale copy permanent:
-            // the ledger said 1.0.0, the jar said 1.0.0, the UI said 2.6.0, and no startup path ever
-            // reconciled the three.
-            // jar 是我们随包发的那份——但列表显示的是旁边那份描述符副本，它可能还是好几代以前的构建
-            // 留下的。版本一致曾在这里结束判断，于是那份旧副本成了永久状态：账本 1.0.0、jar 1.0.0、
-            // 界面 2.6.0，而没有任何启动路径去调和这三者。
-             (Some(current), Some(entry))
-                   if *current == version
-                         && entry["version"].as_str() == Some(current.as_str()) => {
+            // Same version still needs a content comparison: a rebuilt bundle can carry different
+            // bytes while keeping the semantic version.
+            (Some(current), _) if *current == version => {
                 if !cache_matches(&dir, &version) {
                     Some("repair")
                 } else if !same_contents(&dir, &jar) {
@@ -327,18 +327,15 @@ fn seed_at(exe_dir: &Path, root: &Path) -> Value {
                 } else {
                     None
                 }
-             }
-             (Some(current), _) if *current == version => {
-                if cache_matches(&dir, &version) {
-                    None
-                } else {
-                    Some("repair")
-                }
             }
             (Some(current), Some(entry)) if entry["version"].as_str() == Some(current.as_str()) => {
                 Some("upgrade")
             }
             (Some(_), None) => Some("migrate"),
+            // Test builds are explicitly for exercising the bundled plugin set. Replace a stale
+            // bundled copy even when it came from an earlier manual/store install; release builds
+            // keep the ownership rule above and never overwrite a foreign version.
+            (Some(_), Some(_)) if test_build => Some("test-build"),
             (Some(_), Some(_)) => None,
         };
 
@@ -376,7 +373,7 @@ fn seed_at(exe_dir: &Path, root: &Path) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_matches, seed_at};
+    use super::{cache_matches, seed_at, seed_at_policy};
     use crate::plugins;
     use serde_json::Value;
     use std::fs;
@@ -530,6 +527,34 @@ mod tests {
         let rebuilt = seed_at(&exe, &root);
         assert_eq!(rebuilt["seeded"][0]["reason"], "update",
             "same version number must not hide changed jar contents");
+
+        let _ = fs::remove_dir_all(&exe);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_builds_replace_a_stale_bundled_copy_but_releases_respect_a_foreign_version() {
+        let exe = scratch("test-policy-exe");
+        let root = scratch("test-policy-root");
+        let vendor = exe.join("vendor").join("launcher");
+        fs::create_dir_all(&vendor).unwrap();
+        make_jar(&vendor.join("bridgetap-agent-1.0.0.jar"), "1.0.0");
+        seed_at(&exe, &root);
+
+        // Simulate a manually/store-installed copy that no longer equals the ledger version.
+        let dir = root.join("bridgetap");
+        fs::remove_file(dir.join("bridgetap-agent-1.0.0.jar")).unwrap();
+        make_jar(&dir.join("bridgetap-agent-2.0.0.jar"), "2.0.0");
+        fs::remove_file(vendor.join("bridgetap-agent-1.0.0.jar")).unwrap();
+        make_jar(&vendor.join("bridgetap-agent-3.0.0.jar"), "3.0.0");
+
+        let release = seed_at(&exe, &root);
+        assert_eq!(release["seeded"].as_array().unwrap().len(), 0);
+        assert_eq!(release["kept"][0]["version"], "2.0.0");
+
+        let test_build = seed_at_policy(&exe, &root, true);
+        assert_eq!(test_build["seeded"][0]["reason"], "test-build");
+        assert_eq!(read_version(&dir.join("plugin.json")), "3.0.0");
 
         let _ = fs::remove_dir_all(&exe);
         let _ = fs::remove_dir_all(&root);

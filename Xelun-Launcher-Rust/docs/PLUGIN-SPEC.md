@@ -1,4 +1,4 @@
-# Xelun 插件开发规范 v2.2.1
+# Xelun 插件开发规范 v2.2.3
 
 本文件为简体中文全文。英文全文在本文件后半部分，两者内容等价，互不交叉。
 
@@ -29,6 +29,10 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
 **一致性修订（v2.2）。** 统一日志路径与所有者、链式字节码转换、BridgeTap 游戏内配置写入例外、插件根定位、MANIFEST 调试入口、`javaVersion` 降级、Rust 当前架构、内置插件播种账本，以及描述符设置与内置字段表的边界。修订依据和原冲突位置见仓库 `outputs/plugin-spec-v2.1-conflicts.md`。
 
 **商店、更新来源与统一配置修订（v2.2.1，2026-12-22）。** 将 BridgeTap 配置统一定位到 `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties`；新增插件商店的 `.store.json` 更新来源、打开插件页时的 Release 检查与绿色更新提示；明确插件版本独立于启动器版本、同版本不得重打商店 JAR、内置播种与商店版本的所有权边界，并更新当前内置插件 Agent、Chat、HUD 与 Replays JAR 的正式构建与校验流程。
+
+**注入扩容与共享文字边界修订（v2.2.2，2026-12-27）。** 取消注入清单、agent 列表与 hook 表的固定槽位：`inject.exe` 按实际目录动态扩容，`payload.dll` 按 `bootstrap.ini` 动态扩容，不再于 8 个或 32 个插件处静默截断。同步明确：Chat Commands 的 `run_command` / `suggest_command` / `hoverEvent` 必须能独立构造，不得依赖 BridgeTap overlay agent；共享 HUD 字体接口必须提供显式设备比例版本，固定尺寸界面不得继承 HUD Scale；共享文字后端须缓存已完成排版的行，禁止每帧重复解析样式和重建字形布局。
+
+**游戏字体与资源重载一致性修订（v2.2.3）。** 补充共享 HUD 文字后端的游戏字体契约：完整复现 Minecraft 1.8.9 `FontRenderer` 的 256 槽 `ascii.png` 映射、仅按 alpha 通道测量墨迹、Unicode 页回退和 8 GUI px 原生字格；共享后端必须让调用方查询当前字体模式或等价行高信息，不得把 9px 系统字体行高硬套给游戏字体。资源包重载后必须失效并重建字形、Unicode 页、排版与度量缓存，优先监听客户端资源重载，无法监听时使用低频内容指纹回退。
 
 \---
 
@@ -127,12 +131,14 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
 
 **为什么由注入器自己去挑，而不是启动器把 jar 路径递给它**：`bootstrap.ini` 的 `agent=` 通道本来就存在，注入器按 `state.json` 决定带哪几个 jar 也就顺手。启动器只负责 `--pid`，两边不会对"谁启用了"各有一套说法。
 
+**插件数量没有固定上限。** 注入器枚举到多少已启用插件就部署多少；清单、部署内容、`bootstrap.ini` 解析结果和 hook 表都按实际数量动态扩容。实现不得在 8、32 或其它魔法数字处静默截断；唯一的实际边界是可用内存与操作系统资源，分配失败必须写入明确诊断。
+
 ### 2.2 磁盘布局
 
 ```
 %LOCALAPPDATA%\Xelun\plugin\
 └─ bridgetap\                         ← 目录名 = safeId(descriptor.id)
-   ├─ bridgetap-agent-1.3.20.jar      插件本体（一个目录只允许一个 jar）
+   ├─ bridgetap-agent-1.3.21.jar      插件本体（一个目录只允许一个 jar）
    ├─ plugin.json                     描述符副本 + source 指纹（启动器写，不要手改）
    ├─ state.json                      enabled / importedAt / source
    ├─ .store.json                     仅商店安装存在：GitHub Release 更新来源（启动器写）
@@ -266,7 +272,7 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
 ```json
 "requires": {
   "required": { "chat-commands": ">=1.0.0" },
-  "recommended": { "bridgetap": ">=1.3.20" }
+  "recommended": { "bridgetap": ">=1.3.21" }
 }
 ```
 
@@ -302,8 +308,8 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
   "javaVersion": 17,
   "launcherVersion": ">=2.0.1",
   "requires": {
-    "required": { "chat-commands": ">=1.3.20" },
-    "recommended": { "bridgetap": ">=1.3.20" }
+    "required": { "chat-commands": ">=1.3.21" },
+    "recommended": { "bridgetap": ">=1.3.21" }
   },
   "settings": \[
     { "key": "enabled", "type": "switch",
@@ -536,7 +542,7 @@ assert.equal(readState('autogg').enabled, false);
 
 ### 6.2 多份钩子契约
 
-**同一进程里可以有多份 BridgeTap 兼容契约**（最多 8 份），每份各被调用一次 `runNative()`。`bootstrap.ini` 的顺序是唯一权威：注入器把提供 `ChatRouter` / `PluginRegistry` 基础的 `chat-commands` 放在最前，其余插件按稳定顺序列出；payload 不得再按类名暗中重排。对每个类，转换器依次接收前一阶段的结果：返回 `null` 表示不改写，返回非 `null` 字节数组则作为下一个转换器的输入，最后一个非 `null` 结果生效。
+**同一进程里可以有多份 BridgeTap 兼容契约，数量不设固定上限**，每份各被调用一次 `runNative()`。注入器清单、部署内容和 `bootstrap.ini` 解析结果都按实际插件数动态扩容；不得在固定槽位耗尽时静默丢弃后面的插件，扩容失败必须记录明确错误。`bootstrap.ini` 的顺序是唯一权威：注入器把提供 `ChatRouter` / `PluginRegistry` 基础的 `chat-commands` 放在最前，其余插件按稳定顺序列出；payload 不得再按类名暗中重排。对每个类，转换器依次接收前一阶段的结果：返回 `null` 表示不改写，返回非 `null` 字节数组则作为下一个转换器的输入，最后一个非 `null` 结果生效。
 
 协调协议是“每个转换器只处理自己的目标，并用特征标记保证幂等；不处理时返回 `null`”。多个转换器可以组合改写同一个类，因此不得覆盖掉前一个转换器尚未识别的结果。
 
@@ -571,6 +577,20 @@ assert.equal(readState('autogg').enabled, false);
 * 在 jar 里放同名 `plugin.json` 之外的第二份描述符企图覆盖
 * 从运行期部署 jar 的所在目录推断自己的身份或目录；插件根应由启动器提供的稳定 `LOCALAPPDATA` 根与 safe id 计算，见 §12.3、§15.2
 * 在运行时探测或干预其他插件的启用状态（前置关系由描述符声明，见 §4.2）
+
+### 6.6 共享 HUD 文字与缩放隔离
+
+BridgeTap 可经 `com.bridger.compat.boot.Hook` 向其它插件发布自己的文字后端，让它们跟随 `hudFontSource` 使用同一套字形。旧接口 `hudTextWidth()` / `hudTextDraw()` / `hudTextHeight()` 使用 HUD 当前的全局设备比例，只适合明确要与 HUD 同步缩放的文字。BridgeTap 1.3.21+ 还必须发布带显式比例的 `hudTextWidthAtScale()` / `hudTextDrawAtScale()` / `hudTextHeightAtScale()`；其底层方法签名为 `width(String,float,float)`、`draw(String,float,float,int,float,boolean,float)` 与 `height(String,float,float)`，最后一个 `float` 是调用方传入的 GUI→设备像素比例。
+
+规则：
+
+1. **固定尺寸界面必须使用显式比例接口。** 例如标题为“BridgeTap Library”的 ClickGUI，其 `deviceScale` 只能来自游戏自身的显示像素与 GUI 像素比例，不得读取 HUD Scale，也不得调用旧的全局比例接口。HUD Scale 设为 `0.5x`、`2.0x` 或任意中间值时，该页面文字仍须是 `1.00x`。
+2. **旧接口保持兼容，新调用方优先显式接口。** BridgeTap 发布者必须继续保留旧句柄；新插件发现显式句柄缺失时应退回客户端 `FontRenderer` 或自己的字体，不得把 HUD Scale 误当成自己的界面缩放。
+3. **共享后端不得每帧重复排版。** 字体提供方应按“文字内容 + 颜色 + 实际设备字号 + 字体来源版本（含当前资源包代次）”缓存整行准备结果和宽高测量值；文本、字体来源或字号变化时再失效重建。热路径不得每帧重新解析 `§` 颜色样式、重复查询每个字符、回读 GL 状态或重复设置纹理过滤参数。
+4. **游戏字体必须复刻 Minecraft 1.8.9 `FontRenderer` 的可观察行为。** `ascii.png` 必须按 16×16 网格和 Minecraft 完整的 256 槽字符映射读取，不得用 `codepoint & 0xFF` 代替；字形宽度只按 alpha 通道判断墨迹，忽略透明像素中的 RGB 残留；映射表外字符回退到对应 `unicode_page_XX.png` 与 `glyph_sizes.bin`；游戏字体字形以原生 8 GUI px 字格为基准，不得被系统字体的 9px 行高假定拉伸或压扁。
+5. **调用方必须能取得当前字体模式或等价行高信息。** 共享后端必须允许调用方判断当前是否处于游戏字体模式，或提供等价的行高查询能力；调用方据此选择行高，不得把系统字体常用的 9px 行高硬编码给 8 GUI px 游戏字体字格，也不得把游戏字体高度硬套给系统字体。当前实现可由已发布文字方法的声明类查询 `isPixelMode()`；该方法缺失时调用方必须安全回退，不得直接静态引用内部类。
+6. **资源包重载后必须失效并重建字形资源。** 激活资源包发生重载时，已解码的 `ascii.png`、`glyph_sizes.bin`、Unicode 页、字形图集、行排版与宽高测量缓存以及图集修订号都必须失效，并在渲染线程按需重建。优先注册客户端的资源重载监听；客户端不提供可用监听接口时，才允许使用低频内容指纹检查作为回退，不得每帧读取或哈希资源。
+7. **缩放隔离属于行为契约，不只是内部实现。** 修改 HUD 缩放只能改变 HUD 自身；通过显式比例接口调用同一字形后端的其它界面必须保持调用方指定的大小。
 
 \---
 
@@ -1141,8 +1161,8 @@ router.unregister("demo");
 ```
 /plg
 \[BridgeTap] 已加载插件：§e2
-§71. §fBridgeTap §8v1.3.20
-§72. §fChat Commands §8v1.3.20
+§71. §fBridgeTap §8v1.3.21
+§72. §fChat Commands §8v1.3.21
 ```
 
 这张表由 payload 在**每个 jar 挂上 bootstrap 搜索路径、入口类真的跑起来之后**填写（`com.bridger.compat.PluginRegistry`）。所以：
@@ -1163,7 +1183,7 @@ router.unregister("demo");
 ```
 /plg
 \[Xelun] 已加载插件：§e2
-§71. §fBridgeTap §8v1.3.20
+§71. §fBridgeTap §8v1.3.21
 §72. §fSound Device Selector §8v1.1.2
 §8点击插件名称即可执行它的入口指令；鼠标悬停可查看该指令。
 ```
@@ -1195,6 +1215,7 @@ router.unregister("demo");
 4. **指令必须走 `ChatRouter` 已登记的名字**，格式与玩家手打完全一致（含前导 `/`、小写）。点击事件里的指令**不经过**你的 `handle`，它会被重新送进聊天发送流程、由路由器照常匹配——所以它必须是一条真实存在的指令，不能是一个只有你的插件才认识的私有前缀。
 5. **不要用点击事件绕过 §11.1 的收口规则。** `run_command` / `suggest_command` 只是"替玩家打字"，指令仍然由 chat-commands 统一匹配。chat-commands 插件被禁用时，这些点击同样失效，这是设计行为。
 6. **文案进语言包。** 悬停提示、清单末尾的说明行都属于玩家可见文本（`chat.*`），中英各一份，见 §10.2。
+7. **交互事件不得依赖 BridgeTap。** Chat Commands 必须直接从活的 `addChatMessage` 参数类型解析游戏自己的聊天组件序列化器，把 `run_command` / `suggest_command` / `hoverEvent` JSON 构造成真实组件；BridgeTap 的富文本 printer 只能是可选后备。关闭 BridgeTap、只加载 Chat Commands 时，这三类事件仍须完整工作。
 
 反例（都要避免）：
 
@@ -2031,7 +2052,7 @@ Agent 开发要把"失败发生在哪一层"说清楚，不能只看最终功能
 
 \---
 
-# Xelun Plugin Development Specification v2.2.1
+# Xelun Plugin Development Specification v2.2.3
 
 This is the complete English text. The Simplified Chinese text is in the first half of this file. The two are equivalent and do not interleave.
 
@@ -2060,6 +2081,11 @@ Every technical statement from v1.0 and v1.1 survives in v2.0. What was removed 
 **Consistency revision (v2.2).** This revision unifies log paths and ownership, chained bytecode transforms, BridgeTap's in-game config-write exception, plugin-root discovery, optional debug MANIFEST entries, `javaVersion` degradation, the current Rust architecture, the built-in seeding ledger, and the boundary between descriptor settings and internal field tables. The original conflict inventory is in `outputs/plugin-spec-v2.1-conflicts.md`.
 
 **Store, update provenance and shared-config revision (v2.2.1, 2026-12-22).** This revision moves BridgeTap settings to `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties`; adds plugin-store `.store.json` provenance, fresh release checks when the Plugins page opens and green update indicators; separates plugin versions from launcher versions; forbids rebuilding a public store release under an existing version; defines built-in-seed versus store-version ownership; and updates the production build and verification flow for the bundled Agent, Chat, HUD and Replays JARs.
+
+**Dynamic injection and shared-text boundary revision (v2.2.2, 2026-12-27).** Fixed slots are removed from the inventory, agent list and hook table: `inject.exe` now grows the inventory to the actual folder count, `payload.dll` grows with the entries in `bootstrap.ini`, and no silent truncation occurs at 8 or 32 plugins. This revision also requires Chat Commands' `run_command` / `suggest_command` / `hoverEvent` support to build components independently of the BridgeTap overlay agent; requires a shareable HUD text API with an explicit device scale so fixed-size screens cannot inherit HUD Scale; and requires the shared text backend to cache prepared lines instead of re-parsing styles and rebuilding glyph layouts every frame.
+
+**Game-font and resource-reload consistency revision (v2.2.3).** This revision adds the game-font contract for the shared HUD text backend: reproduce Minecraft 1.8.9 `FontRenderer`'s full 256-slot `ascii.png` mapping, measure ink by alpha only, fall back to Unicode pages, and preserve the native 8 GUI px glyph cell. The shared backend must expose the active font mode or equivalent line-height information so callers do not apply the 9 px system-font line height to game-font text. When a resource pack reloads, decoded glyphs, Unicode pages, layout and measurement caches must be invalidated and rebuilt; prefer the client reload listener and use a low-frequency content-fingerprint fallback when no listener is available.
+
 \---
 
 ## Contents
@@ -2157,12 +2183,14 @@ Step ⑤ is the one added in v1.1, and the only structural difference from the v
 
 **Why the injector picks the jars instead of the launcher handing over a path**: the `agent=` line in `bootstrap.ini` already existed, and the injector reads `state.json` anyway. The launcher only supplies `--pid`, so the two sides cannot disagree about which plugin is enabled.
 
+**The plugin count has no fixed ceiling.** The injector deploys every enabled plugin it enumerates; the inventory, deployment payload, parsed `bootstrap.ini` entries and hook table grow to the actual count. Implementations must not silently truncate at 8, 32 or any other magic number. The only real bounds are available memory and OS resources, and an allocation failure must produce an explicit diagnostic.
+
 ### 2.2 On-disk Layout
 
 ```
 %LOCALAPPDATA%\Xelun\plugin\
 └─ bridgetap\                         ← folder name = safeId(descriptor.id)
-   ├─ bridgetap-agent-1.3.20.jar      the plugin itself (one jar per folder, no exceptions)
+   ├─ bridgetap-agent-1.3.21.jar      the plugin itself (one jar per folder, no exceptions)
    ├─ plugin.json                     descriptor copy + source fingerprint (launcher writes it; do not edit)
    ├─ state.json                      enabled / importedAt / source
    ├─ .store.json                     store installs only: GitHub Release update source (launcher-written)
@@ -2296,7 +2324,7 @@ Only `javaVersion` does not gate. The launcher cannot read the client JVM's vers
 ```json
 "requires": {
   "required": { "chat-commands": ">=1.0.0" },
-  "recommended": { "bridgetap": ">=1.3.20" }
+  "recommended": { "bridgetap": ">=1.3.21" }
 }
 ```
 
@@ -2332,8 +2360,8 @@ Only `javaVersion` does not gate. The launcher cannot read the client JVM's vers
   "javaVersion": 17,
   "launcherVersion": ">=2.0.1",
   "requires": {
-    "required": { "chat-commands": ">=1.3.20" },
-    "recommended": { "bridgetap": ">=1.3.20" }
+    "required": { "chat-commands": ">=1.3.21" },
+    "recommended": { "bridgetap": ">=1.3.21" }
   },
   "settings": \[
     { "key": "enabled", "type": "switch",
@@ -2566,7 +2594,7 @@ Resolution order: the `entry` from `plugin.json`; if that class offers neither c
 
 ### 6.2 Multiple Hook Contracts
 
-**Several BridgeTap-compatible contracts may live in one process** (up to 8). Each is called once through `runNative()`. The order in `bootstrap.ini` is authoritative: the injector places `chat-commands`, which supplies the `ChatRouter` and `PluginRegistry` foundations, first and lists the remaining plugins in stable order; the payload must not silently reorder by class name. For each class, transformers receive the previous stage's bytes in sequence: `null` means “unchanged”, a non-`null` byte array becomes the next transformer's input, and the last non-`null` result is installed.
+**Several BridgeTap-compatible contracts may live in one process, with no fixed slot ceiling.** Each is called once through `runNative()`. The injector inventory, deployment content and parsed `bootstrap.ini` entries grow with the actual plugin count; exhausting a fixed table must never silently discard later plugins, and allocation failure must be logged explicitly. The order in `bootstrap.ini` is authoritative: the injector places `chat-commands`, which supplies the `ChatRouter` and `PluginRegistry` foundations, first and lists the remaining plugins in stable order; the payload must not silently reorder by class name. For each class, transformers receive the previous stage's bytes in sequence: `null` means “unchanged”, a non-`null` byte array becomes the next transformer's input, and the last non-`null` result is installed.
 
 The coordination protocol is “handle only your targets, use a marker to stay idempotent, and return `null` otherwise”. Multiple transformers may compose changes on one class and must preserve bytes they do not own.
 
@@ -2601,6 +2629,20 @@ Prerequisites travel the same road: they live in the descriptor, the launcher re
 * Shipping a second descriptor trying to shadow the root `plugin.json`
 * Inferring identity or location from the runtime deployment jar's directory; the plugin root is derived from the launcher-provided stable `LOCALAPPDATA` root plus safe id, as specified in §12.3 and §15.2
 * Probing or interfering with other plugins' enabled state at run time (prerequisites are declared in the descriptor, §4.2)
+
+### 6.6 Shared HUD Text and Scale Isolation
+
+BridgeTap may publish its text backend through `com.bridger.compat.boot.Hook`, allowing other plugins to follow `hudFontSource` with the same glyphs. The legacy `hudTextWidth()` / `hudTextDraw()` / `hudTextHeight()` handles use the HUD's current global device ratio and are suitable only for text that intentionally follows HUD scaling. BridgeTap 1.3.21+ must also publish `hudTextWidthAtScale()` / `hudTextDrawAtScale()` / `hudTextHeightAtScale()`; their underlying signatures are `width(String,float,float)`, `draw(String,float,float,int,float,boolean,float)` and `height(String,float,float)`, where the final `float` is the caller-supplied GUI-to-device-pixel ratio.
+
+Rules:
+
+1. **Fixed-size screens must use the explicit-scale API.** For example, the ClickGUI titled “BridgeTap Library” must derive `deviceScale` only from the game's display-pixel to GUI-pixel ratio, never from HUD Scale or the legacy global-ratio handles. At every HUD Scale, including `0.5x`, `2.0x` or a value between them, that screen's text remains `1.00x`.
+2. **Keep legacy handles compatible and prefer the scaled handles in new callers.** A BridgeTap publisher must keep the legacy handles. A plugin that cannot find the explicit handles must fall back to the client's `FontRenderer` or its own font; it must not treat HUD Scale as its own UI scale.
+3. **The shared backend must not re-layout every frame.** The font provider must cache prepared whole lines and width/height measurements by text, colour, actual device font size and font-source revision, including the active resource-pack generation, reusing them until one of those inputs changes. The hot path must not re-parse `§` styles, re-query every character, read GL state or reset texture-filter parameters every frame.
+4. **Game-font mode must reproduce Minecraft 1.8.9 `FontRenderer`'s observable behaviour.** `ascii.png` must be read as a 16×16 grid through Minecraft's complete 256-slot character map, never through `codepoint & 0xFF`; glyph width must treat only the alpha channel as ink and ignore RGB residue in transparent pixels; characters outside the map must fall back to the corresponding `unicode_page_XX.png` and `glyph_sizes.bin`; game-font glyphs use the native 8 GUI px cell as their reference and must not be stretched or squashed by a 9 px system-font line-height assumption.
+5. **Callers must be able to query the active font mode or equivalent line height.** The shared backend must let callers determine whether game-font mode is active, or expose an equivalent line-height query. Callers must select line height from that result: they must not hard-code the 9 px system-font line height for an 8 GUI px game-font cell, nor apply game-font height to system-font text. The current implementation exposes `isPixelMode()` through the declaring class of a published text method; when that method is unavailable, callers must degrade safely and must not statically reference an internal class.
+6. **Resource-pack reloads must invalidate and rebuild glyph resources.** When the active resource pack reloads, the decoded `ascii.png`, `glyph_sizes.bin`, Unicode pages, glyph atlases, prepared lines, width/height measurement caches and atlas revision tokens must all be invalidated and rebuilt lazily on the render thread. Register the client's resource-reload listener when available; only when the client exposes no usable listener may the backend fall back to a low-frequency content-fingerprint check. It must not read or hash resources every frame.
+7. **Scale isolation is a behavioural contract, not merely an implementation detail.** Changing HUD Scale may resize the HUD only. Other screens that call the shared backend through the explicit-scale API must remain at the size specified by the caller.
 
 \---
 
@@ -3171,8 +3213,8 @@ router.unregister("demo");
 ```
 /plg
 \[BridgeTap] 已加载插件：§e2
-§71. §fBridgeTap §8v1.3.20
-§72. §fChat Commands §8v1.3.20
+§71. §fBridgeTap §8v1.3.21
+§72. §fChat Commands §8v1.3.21
 ```
 
 The table is filled by the payload **after each jar has been appended to the bootstrap search path and its entry class has actually run** (`com.bridger.compat.PluginRegistry`). Consequently:
@@ -3193,7 +3235,7 @@ With arguments, `/plg` replies with a usage line and the message is still swallo
 ```
 /plg
 \[Xelun] Loaded plugins: §e2
-§71. §fBridgeTap §8v1.3.20
+§71. §fBridgeTap §8v1.3.21
 §72. §fSound Device Selector §8v1.1.2
 §8Click a plugin name to run its entry command; hover to see which command that is.
 ```
@@ -3225,6 +3267,7 @@ Rules:
 4. **The command must be a name `ChatRouter` already has**, formatted exactly as the player would type it (leading `/`, lower case). A command inside a click event **does not go through** your `handle`: it re-enters the chat send path and the router matches it like any other line — so it has to be a command that really exists, not a private prefix only your plugin understands.
 5. **Do not use click events to get around §11.1.** `run_command` / `suggest_command` only "type on the player's behalf"; the command is still matched centrally by chat-commands. With that plugin disabled these clicks stop working too, by design.
 6. **Copy goes in the language pack.** Hover hints and the trailing explanation line are player-visible text (`chat.*`), one entry per language; see §10.2.
+7. **Interactive events must not depend on BridgeTap.** Chat Commands must resolve the game's own chat-component serializer from the live parameter type of `addChatMessage` and turn `run_command` / `suggest_command` / `hoverEvent` JSON into a real component. BridgeTap's rich printer may only be an optional fallback. With BridgeTap disabled and only Chat Commands loaded, all three event kinds must still work.
 
 Counter-examples (all of them to be avoided):
 

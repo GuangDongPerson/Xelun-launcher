@@ -24,7 +24,7 @@ const DOMESTIC_API: &str = "https://bridgetap.bond/api/replay";
 const DOMESTIC_VIEWER: &str = "https://bridgetap.bond/replay";
 const OVERSEAS_API: &str = "https://bridgetap.vercel.app/api/replay";
 const OVERSEAS_SITE: &str = "https://bridgetap.vercel.app";
-const DOMESTIC_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
+pub(crate) const DOMESTIC_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
 const MAX_RESPONSE_BODY: u64 = 1024 * 1024;
 
 /// Publishing happens only after the user clicks Share online. Never upload during listing.
@@ -400,7 +400,7 @@ fn publish(bytes: &[u8], endpoint: &str, viewer: &str, route: Route, cookie: &st
     Ok(format!("{viewer}/{id}"))
 }
 
-fn response_headers(response: &ureq::Response) -> Vec<(String, String)> {
+pub(crate) fn response_headers(response: &ureq::Response) -> Vec<(String, String)> {
     let mut names = Vec::new();
     for name in response.headers_names() {
         let lower = name.to_ascii_lowercase();
@@ -419,7 +419,7 @@ fn response_headers(response: &ureq::Response) -> Vec<(String, String)> {
         .collect()
 }
 
-fn read_response_body(response: ureq::Response) -> String {
+pub(crate) fn read_response_body(response: ureq::Response) -> String {
     let mut bytes = Vec::new();
     let _ = response
         .into_reader()
@@ -428,7 +428,7 @@ fn read_response_body(response: ureq::Response) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-fn is_captcha_response(status: u16, content_type: &str, headers: &[(String, String)], body: &str) -> bool {
+pub(crate) fn is_captcha_response(status: u16, content_type: &str, headers: &[(String, String)], body: &str) -> bool {
     let haystack = format!("{} {}", content_type, body).to_ascii_lowercase();
     let challenge_header = headers.iter().any(|(name, value)| {
         let name = name.to_ascii_lowercase();

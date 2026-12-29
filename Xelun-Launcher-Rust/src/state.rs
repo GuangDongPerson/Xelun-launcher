@@ -319,7 +319,7 @@ fn adopt_log_file(old: &Path, new: &Path) {
 /// Version of the bundled User Agreement and Privacy Policy. Increment this when users must
 /// affirmatively review the changed documents again.
 /// 随包用户协议与隐私政策的法律文档版本。需要用户重新主动确认时递增。
-pub const LEGAL_DOCUMENT_VERSION: u64 = 3;
+pub const LEGAL_DOCUMENT_VERSION: u64 = 5;
 
 pub fn default_app_settings() -> Value {
     json!({

@@ -757,20 +757,21 @@ let uploadVerifySeeds = '';
  * <p>iframe 直接打开真实的国内站点，而不是把响应 HTML 塞进 `srcdoc`。这样挑战页仍运行在
  * `https://bridgetap.bond` 源下，脚本能正常写入站点 Cookie，也不会继承启动器自己的源。
  */
-function openUploadVerify(result) {
+function openUploadVerify(result, purpose) {
   if (uploadVerifyResolver) {
     uploadVerifyResolver(false);
     uploadVerifyResolver = null;
   }
   uploadVerifyEpoch++;
+  const prefix = purpose === 'update' ? 'update' : 'media';
   const target = String((result && result.verificationUrl) || 'https://bridgetap.bond/');
   uploadVerifySeeds = Array.isArray(result && result.verificationCookies)
     ? result.verificationCookies.join('; ')
     : '';
-  refs.uploadVerifyTitle.textContent = t('media.verify.title');
-  refs.uploadVerifyBody.textContent = t('media.verify.body');
+  refs.uploadVerifyTitle.textContent = t(prefix + '.verify.title');
+  refs.uploadVerifyBody.textContent = t(prefix + '.verify.body');
   refs.uploadVerifyCancel.textContent = t('plugin.cancel');
-  refs.uploadVerifyRetry.textContent = t('media.verify.continue');
+  refs.uploadVerifyRetry.textContent = t(prefix + '.verify.continue');
   refs.uploadVerifyFrame.src = target;
   refs.uploadVerify.hidden = false;
   void refs.uploadVerify.offsetWidth;
@@ -1297,12 +1298,29 @@ async function startUpdate() {
   });
 
   try {
-    const result = await window.bridge.update.download(pendingUpdate, chosenRoute);
+    let result = await window.bridge.update.download(pendingUpdate, chosenRoute);
+    for (let attempt = 0; result && result.code === 'verification-required' && attempt < 2; attempt++) {
+      const verified = await openUploadVerify(result, 'update');
+      if (!verified) {
+        paintUpdateStatus(t('update.cancelled'));
+        refs.updGo.disabled = false;
+        refs.updCancel.disabled = false;
+        updateBusy = false;
+        return;
+      }
+      result = await window.bridge.update.download(
+        pendingUpdate,
+        chosenRoute,
+        verified.cookie || ''
+      );
+    }
     if (!result.ok) {
       const reason = result.code === 'checksumMismatch'
         ? t('update.checksumMismatch')
         : result.code === 'noChecksum'
           ? t('update.noChecksum')
+          : result.code === 'verification-required'
+            ? t('update.err.verification')
           : result.code === 'timeout'
             ? t('update.downloadTimeout')
             : result.code === 'stalled'

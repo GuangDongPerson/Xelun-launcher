@@ -1103,13 +1103,17 @@ fn load_account(path: &Path) -> Result<AccountContext, String> {
     })
 }
 
-fn jwt_expiry(token: &str) -> Option<u64> {
+fn jwt_payload(token: &str) -> Option<Value> {
     let payload = token.split('.').nth(1)?;
     let decoded = URL_SAFE_NO_PAD
         .decode(payload)
         .or_else(|_| URL_SAFE.decode(payload))
         .ok()?;
-    let value: Value = serde_json::from_slice(&decoded).ok()?;
+    serde_json::from_slice(&decoded).ok()
+}
+
+fn jwt_expiry(token: &str) -> Option<u64> {
+    let value = jwt_payload(token)?;
     value["exp"].as_u64()
 }
 
@@ -1178,17 +1182,70 @@ struct RefreshedToken {
     expires_in: u64,
 }
 
-fn refresh_minecraft_token(client_id: &str, refresh_token: &str) -> Result<RefreshedToken, String> {
+#[derive(Clone, Copy)]
+struct OAuthRefreshFlow {
+    token_url: &'static str,
+    client_id: &'static str,
+    scope: &'static str,
+    xbox_ticket_prefix: &'static str,
+}
+
+fn oauth_refresh_flow(access_token: &str, fallback_client_id: &str) -> OAuthRefreshFlow {
+    let aid = jwt_payload(access_token)
+        .and_then(|payload| payload["aid"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    if aid == "00000000402b5328"
+        || aid == "00000000-0000-0000-0000-0000402b5328"
+    {
+        // Lunar's legacy device-code accounts use the public Xbox Live client and the "t=" RPS
+        // ticket prefix. This is the path selected by launcher's own hU/fU strategy.
+        return OAuthRefreshFlow {
+            token_url: "https://login.live.com/oauth20_token.srf",
+            client_id: "00000000402b5328",
+            scope: "service::user.auth.xboxlive.com::MBI_SSL",
+            xbox_ticket_prefix: "t",
+        };
+    }
+    // Lunar OAuth accounts use Microsoft identity platform v2 and the "d=" RPS ticket prefix.
+    // An unknown aid used to be refreshed with the same v2 client, which is also the least
+    // surprising compatibility fallback for older account records.
+    let client_id = if aid == "4358653d-21f6-4697-96bb-7963ff974196"
+        || fallback_client_id.is_empty()
+    {
+        "4358653d-21f6-4697-96bb-7963ff974196"
+    } else {
+        // The runtime value can only be one of the known public launcher clients. Keep the static
+        // lifetime expected by OAuthRefreshFlow.
+        if fallback_client_id == "00000000402b5328" {
+            "00000000402b5328"
+        } else {
+            "4358653d-21f6-4697-96bb-7963ff974196"
+        }
+    };
+    OAuthRefreshFlow {
+        token_url: "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+        client_id,
+        scope: "XboxLive.signin offline_access",
+        xbox_ticket_prefix: "d",
+    }
+}
+
+fn refresh_minecraft_token(
+    client_id: &str,
+    access_token: &str,
+    refresh_token: &str,
+) -> Result<RefreshedToken, String> {
     if refresh_token.is_empty() {
         return Err("auth-failed".into());
     }
+    let flow = oauth_refresh_flow(access_token, client_id);
     let msa = post_form(
-        "https://login.live.com/oauth20_token.srf",
+        flow.token_url,
         &[
-            ("client_id", client_id),
+            ("client_id", flow.client_id),
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
-            ("scope", "XboxLive.signin offline_access"),
+            ("scope", flow.scope),
         ],
     )?;
     let msa_access = string_at(&msa, "/access_token").ok_or_else(|| "auth-failed".to_string())?;
@@ -1198,7 +1255,7 @@ fn refresh_minecraft_token(client_id: &str, refresh_token: &str) -> Result<Refre
             "Properties": {
                 "AuthMethod": "RPS",
                 "SiteName": "user.auth.xboxlive.com",
-                "RpsTicket": format!("d={msa_access}")
+                "RpsTicket": format!("{}={msa_access}", flow.xbox_ticket_prefix)
             },
             "RelyingParty": "http://auth.xboxlive.com",
             "TokenType": "JWT"
@@ -1223,16 +1280,27 @@ fn refresh_minecraft_token(client_id: &str, refresh_token: &str) -> Result<Refre
         "https://api.minecraftservices.com/authentication/login_with_xbox",
         &json!({ "identityToken": format!("XBL3.0 x={uhs};{xsts_token}") }),
     )?;
-    let access_token = string_at(&minecraft, "/accessToken")
-        .ok_or_else(|| "auth-failed".to_string())?
-        .to_string();
-    let expires_in = minecraft["expires_in"].as_u64().unwrap_or(0);
     let next_refresh = string_at(&msa, "/refresh_token")
         .unwrap_or(refresh_token)
         .to_string();
+    parse_minecraft_refresh_response(&minecraft, next_refresh)
+}
+
+fn parse_minecraft_refresh_response(
+    minecraft: &Value,
+    refresh_token: String,
+) -> Result<RefreshedToken, String> {
+    // Mojang's login_with_xbox endpoint returns snake_case here, unlike the camelCase accessToken
+    // returned by several other authentication helpers. Accept both spellings so API wrappers and
+    // older responses remain compatible.
+    let access_token = string_at(minecraft, "/access_token")
+        .or_else(|| string_at(minecraft, "/accessToken"))
+        .ok_or_else(|| "auth-failed".to_string())?
+        .to_string();
+    let expires_in = minecraft["expires_in"].as_u64().unwrap_or(0);
     Ok(RefreshedToken {
         access_token,
-        refresh_token: next_refresh,
+        refresh_token,
         expires_in,
     })
 }
@@ -1287,30 +1355,60 @@ fn persist_accounts(context: &mut AccountContext) -> Result<(), String> {
     atomic_write(&context.path, &serialized).map_err(|_| "auth-failed".to_string())
 }
 
-fn ensure_fresh_account(context: &mut AccountContext, client_id: &str) -> Result<(), String> {
-    let needs_refresh = jwt_expiry(&context.access_token)
+fn account_needs_refresh(context: &AccountContext) -> bool {
+    jwt_expiry(&context.access_token)
         .map(|expiry| expiry <= unix_now().saturating_add(TOKEN_REFRESH_LEAD_SECONDS))
-        .unwrap_or(true);
-    if !needs_refresh {
-        return Ok(());
-    }
-    let refreshed = refresh_minecraft_token(client_id, &context.refresh_token)?;
-    context.access_token = refreshed.access_token.clone();
-    context.refresh_token = refreshed.refresh_token.clone();
-    let expires_at = unix_now().saturating_add(refreshed.expires_in);
+        .unwrap_or(true)
+}
+
+fn store_access_token(
+    context: &mut AccountContext,
+    access_token: String,
+    expires_at: u64,
+) -> Result<(), String> {
+    context.access_token = access_token.clone();
     let entry = account_entry_mut(&mut context.document, &context.locator)
         .ok_or_else(|| "auth-failed".to_string())?;
     if !entry.is_object() {
         return Err("auth-failed".into());
     }
     let object = entry.as_object_mut().unwrap();
-    object.insert("accessToken".into(), json!(refreshed.access_token));
-    object.insert("refreshToken".into(), json!(refreshed.refresh_token));
-    object.insert(
-        "accessTokenExpiresAt".into(),
-        json!(unix_to_rfc3339(expires_at)),
-    );
+    object.insert("accessToken".into(), json!(access_token));
+    if expires_at > 0 {
+        object.insert(
+            "accessTokenExpiresAt".into(),
+            json!(unix_to_rfc3339(expires_at)),
+        );
+    }
     persist_accounts(context)
+}
+
+fn ensure_fresh_account(context: &mut AccountContext, client_id: &str) -> Result<(), String> {
+    if !account_needs_refresh(context) {
+        return Ok(());
+    }
+    let refreshed =
+        refresh_minecraft_token(client_id, &context.access_token, &context.refresh_token)?;
+    context.access_token = refreshed.access_token.clone();
+    context.refresh_token = refreshed.refresh_token.clone();
+    let expires_at = unix_now().saturating_add(refreshed.expires_in);
+    let entry = account_entry_mut(&mut context.document, &context.locator)
+        .ok_or_else(|| "auth-failed".to_string())?;
+    if let Some(object) = entry.as_object_mut() {
+        object.insert("refreshToken".into(), json!(refreshed.refresh_token));
+    } else {
+        return Err("auth-failed".into());
+    }
+    store_access_token(context, refreshed.access_token, expires_at)
+}
+
+fn ensure_lunar_account_fresh(
+    _local: &Path,
+    accounts_path: &Path,
+    client_id: &str,
+) -> Result<(), String> {
+    let mut context = load_account(accounts_path)?;
+    ensure_fresh_account(&mut context, client_id)
 }
 
 fn pseudo_uuid() -> String {
@@ -1513,8 +1611,12 @@ fn already_running(target: &str) -> bool {
 fn launch_lunar(local: &Path, server: Option<&str>) -> Result<u32, String> {
     let root = lunar_root().ok_or_else(|| "no-session".to_string())?;
     let runtime = load_runtime(&root)?;
-    let mut account = load_account(&runtime.accounts_file)?;
-    ensure_fresh_account(&mut account, &runtime.oauth_client_id)?;
+    ensure_lunar_account_fresh(
+        local,
+        &runtime.accounts_file,
+        &runtime.oauth_client_id,
+    )?;
+    let account = load_account(&runtime.accounts_file)?;
     let arguments = lunar_arguments(&runtime, &account, server);
     spawn_game_process(
         local,
@@ -1929,7 +2031,10 @@ fn launch_badlion(
     if session()["authenticated"].as_bool() != Some(true) {
         return Err("no-session".into());
     }
+    let root = lunar_root().ok_or_else(|| "no-session".to_string())?;
+    let runtime = load_runtime(&root)?;
     let accounts_path = badlion_accounts_path().ok_or_else(|| "no-session".to_string())?;
+    ensure_lunar_account_fresh(local, &accounts_path, &runtime.oauth_client_id)?;
     let _active_account = load_account(&accounts_path)?;
     let java_dir = discover_badlion_java_dir().ok_or_else(|| "client-missing".to_string())?;
     let host_script = materialize_badlion_headless_host(local)?;
@@ -2139,7 +2244,8 @@ mod tests {
         discover_badlion_java_dir_in, discover_lunar_electron, feature_flags_from,
         launch_lunar_electron_cached, load_cached_lunar_electron,
         materialize_badlion_headless_host, normalise_badlion_java_dir, parse_session,
-        save_cached_lunar_electron, select_account_at, selected_launch_target, session_payload,
+        oauth_refresh_flow, parse_minecraft_refresh_response, save_cached_lunar_electron,
+        select_account_at, selected_launch_target, session_payload,
         set_selected_launch_target, unix_to_rfc3339, AccountContext, AccountLocator, Session,
         BADLION_HEADLESS_HOST,
     };
@@ -2415,6 +2521,12 @@ mod tests {
         assert!(BADLION_HEADLESS_HOST.contains("'sendScreenshot'"));
         assert!(BADLION_HEADLESS_HOST.contains("native.launchClient"));
         assert!(BADLION_HEADLESS_HOST.contains("native.isClientOpen"));
+        assert!(!BADLION_HEADLESS_HOST.contains("payload.ticket"));
+        assert!(BADLION_HEADLESS_HOST.contains("payload.usingLunarClient !== true"));
+        assert!(BADLION_HEADLESS_HOST.contains(
+            "payload.username !== entry.minecraftProfile.name"
+        ));
+        assert!(BADLION_HEADLESS_HOST.contains("sessionUuid !== accountUuid"));
         assert!(BADLION_HEADLESS_HOST.contains("const CLIENT_CLOSE_POLL_MS = 1000"));
         assert!(BADLION_HEADLESS_HOST.contains("const CLIENT_CLOSE_MISSED_LIMIT = 3"));
         assert!(BADLION_HEADLESS_HOST.contains("function forceHostExit(reason)"));
@@ -2440,6 +2552,83 @@ mod tests {
         assert_eq!(materialize_badlion_headless_host(&root).unwrap(), path);
         assert_eq!(fs::read_to_string(&path).unwrap(), BADLION_HEADLESS_HOST);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oauth_refresh_flow_matches_lunar_access_token_origin() {
+        use base64::Engine as _;
+        let token = |aid: &str| {
+            format!(
+                "e30.{}.sig",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(json!({ "aid": aid }).to_string())
+            )
+        };
+
+        let legacy = oauth_refresh_flow(
+            &token("00000000-0000-0000-0000-0000402b5328"),
+            "4358653d-21f6-4697-96bb-7963ff974196",
+        );
+        assert_eq!(legacy.client_id, "00000000402b5328");
+        assert_eq!(legacy.xbox_ticket_prefix, "t");
+        assert_eq!(
+            legacy.scope,
+            "service::user.auth.xboxlive.com::MBI_SSL"
+        );
+
+        let modern = oauth_refresh_flow(
+            &token("4358653d-21f6-4697-96bb-7963ff974196"),
+            "",
+        );
+        assert_eq!(modern.client_id, "4358653d-21f6-4697-96bb-7963ff974196");
+        assert_eq!(modern.xbox_ticket_prefix, "d");
+        assert_eq!(modern.scope, "XboxLive.signin offline_access");
+    }
+
+    #[test]
+    fn minecraft_login_accepts_snake_case_access_token() {
+        let refreshed = parse_minecraft_refresh_response(
+            &json!({
+                "username": "Player",
+                "access_token": "fresh-access",
+                "expires_in": 86400
+            }),
+            "rotated-refresh".to_string(),
+        )
+        .unwrap();
+        assert_eq!(refreshed.access_token, "fresh-access");
+        assert_eq!(refreshed.refresh_token, "rotated-refresh");
+        assert_eq!(refreshed.expires_in, 86400);
+    }
+
+    #[test]
+    #[ignore = "live: refreshes a temporary copy of the signed-in Lunar account"]
+    fn live_lunar_oauth_refresh_writes_a_fresh_access_and_refresh_token() {
+        let root = super::lunar_root().expect("Lunar root is required for this live probe");
+        let source = root.join("settings").join("game").join("accounts.json");
+        let scratch = std::env::temp_dir().join(format!(
+            "xelun-live-account-refresh-{}",
+            std::process::id()
+        ));
+        let path = scratch.join("accounts.json");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+        fs::copy(&source, &path).unwrap();
+
+        super::ensure_lunar_account_fresh(
+            &scratch,
+            &path,
+            super::DEFAULT_OAUTH_CLIENT_ID,
+        )
+        .unwrap();
+        let refreshed = super::load_account(&path).unwrap();
+        assert!(!super::account_needs_refresh(&refreshed));
+        assert!(
+            super::jwt_expiry(&refreshed.access_token).is_some_and(|expiry| {
+                expiry > super::unix_now().saturating_add(super::TOKEN_REFRESH_LEAD_SECONDS)
+            })
+        );
+        let _ = fs::remove_dir_all(&scratch);
     }
 
     #[test]

@@ -217,7 +217,9 @@
       check: function (options) { return send('update:check', [options]); },
       probeMirrors: function (assetUrl) { return send('update:probe-mirrors', [assetUrl]); },
       routes: function () { return send('update:routes'); },
-      download: function (update, mirrorId) { return send('update:download', [update, mirrorId]); },
+      download: function (update, mirrorId, cookie) {
+        return send('update:download', [update, mirrorId, cookie || '']);
+      },
       apply: function (file) { return send('update:apply', [file]); },
       onAvailable: function (handler) { return on('update:available', handler); },
       onProgress: function (handler) { return on('update:progress', handler); },

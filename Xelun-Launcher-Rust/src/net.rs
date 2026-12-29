@@ -82,12 +82,33 @@ pub fn agent_with(
     user_agent: &str,
     redirects: u32,
 ) -> ureq::Agent {
+    build_agent(proxy_for(host), connect, read, user_agent, redirects)
+}
+
+/// An agent that always connects directly, without environment or Windows proxy settings.
+/// Used for the native Mainland China update source, where routing through an overseas/local proxy
+/// is slower and defeats the purpose of the domestic route.
+pub fn direct_agent(
+    connect: Duration,
+    read: Duration,
+    user_agent: &str,
+) -> ureq::Agent {
+    build_agent(None, connect, read, user_agent, 5)
+}
+
+fn build_agent(
+    proxy: Option<String>,
+    connect: Duration,
+    read: Duration,
+    user_agent: &str,
+    redirects: u32,
+) -> ureq::Agent {
     let builder = ureq::AgentBuilder::new()
         .timeout_connect(connect)
         .timeout_read(read)
         .redirects(redirects)
         .user_agent(user_agent);
-    let builder = match proxy_for(host) {
+    let builder = match proxy {
         Some(url) => match ureq::Proxy::new(&url) {
             Ok(proxy) => builder.proxy(proxy),
             // A malformed proxy string is not worth failing the request over: going direct is what

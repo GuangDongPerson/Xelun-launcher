@@ -244,14 +244,27 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
         .or_else(|| trimmed.strip_prefix('>'))
         .or_else(|| trimmed.strip_prefix('='))
         .unwrap_or(trimmed)
-        .trim();
+        .trim()
+        .trim_start_matches(['v', 'V']);
     if trimmed.is_empty() {
         return None;
     }
+    fn component(part: &str) -> Option<u64> {
+        let digits: String = part
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if digits.is_empty() {
+            None
+        } else {
+            digits.parse::<u64>().ok()
+        }
+    }
     let mut parts = trimmed.split('.');
-    let major = parts.next()?.trim().parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").trim().parse::<u64>().unwrap_or(0);
-    let patch = parts.next().unwrap_or("0").trim().parse::<u64>().unwrap_or(0);
+    let major = component(parts.next()?)?;
+    let minor = component(parts.next().unwrap_or("0")).unwrap_or(0);
+    let patch = component(parts.next().unwrap_or("0")).unwrap_or(0);
     Some((major, minor, patch))
 }
 
@@ -844,6 +857,7 @@ fn gate_enable(
     id: &str,
     listing: &Value,
     launcher: Option<(u64, u64, u64)>,
+    launcher_text: &str,
     visiting: &mut std::collections::HashSet<String>,
     done: &mut std::collections::HashSet<String>,
     order: &mut Vec<String>,
@@ -870,7 +884,7 @@ fn gate_enable(
             visiting.remove(id);
             return Err(Refusal::LauncherTooOld {
                 need: need_text.trim_start_matches(['>', '=', ' ']).to_string(),
-                have: format!("{}.{}.{}", have.0, have.1, have.2),
+                have: launcher_text.trim_start_matches(['v', 'V']).to_string(),
             });
         }
     }
@@ -913,7 +927,15 @@ fn gate_enable(
             .filter(|n| !n.is_empty())
             .unwrap_or(dep)
             .to_string();
-        if let Err(reason) = gate_enable(dep, listing, launcher, visiting, done, order) {
+        if let Err(reason) = gate_enable(
+            dep,
+            listing,
+            launcher,
+            launcher_text,
+            visiting,
+            done,
+            order,
+        ) {
             visiting.remove(id);
             return Err(Refusal::CascadeFailed { dependency: label, reason: Box::new(reason) });
         }
@@ -972,7 +994,15 @@ pub fn set_enabled(id: &str, enabled: bool, launcher_version: &str) -> Value {
     let mut done = std::collections::HashSet::new();
     let mut order: Vec<String> = Vec::new();
 
-    if let Err(refusal) = gate_enable(id, &listing, launcher, &mut visiting, &mut done, &mut order) {
+    if let Err(refusal) = gate_enable(
+        id,
+        &listing,
+        launcher,
+        launcher_version,
+        &mut visiting,
+        &mut done,
+        &mut order,
+    ) {
         // Nothing has been written at this point, so the switch springing back needs no rollback.
         // 此刻一个字节都没写过，所以开关弹回不需要回滚。
         return refusal_json(refusal);
@@ -1766,6 +1796,17 @@ pub fn active_agent_jar() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prerelease_launcher_versions_keep_their_numeric_patch() {
+        assert_eq!(parse_version("2.1.6-test-14"), Some((2, 1, 6)));
+        assert_eq!(parse_version(">= 2.1.5"), Some((2, 1, 5)));
+        assert_eq!(parse_version("v2.1.6"), Some((2, 1, 6)));
+        assert!(version_met(
+            parse_version("2.1.6-test-14"),
+            parse_version(">=2.1.5"),
+        ));
+    }
 
     /// A string is the pre-§10.6 form and must survive untouched: plugins written before the field
     /// could be a map still have to render their introduction.

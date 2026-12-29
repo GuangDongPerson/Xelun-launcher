@@ -1,6 +1,6 @@
 # Xelun Launcher and Bundled Plugins User Agreement
 
-**Version:** 2.1  
+**Version:** 2.3  
 **Effective Date:** December 15, 2026  
 **Last Updated:** December 15, 2026
 
@@ -104,11 +104,11 @@ Users must not:
 
 ## Article 9. Updates, Store, and Network Features
 
-9.1 The Software may check for updates automatically or on user action and download update files and checksums from GitHub or mirror proxies.
+9.1 The Software may check for updates automatically or on user action and download update files and checksums from GitHub, mirror proxies, or the Mainland China update source `bridgetap.bond`. When the Mainland China source triggers Alibaba Cloud human verification, the Launcher opens the actual `https://bridgetap.bond` verification page in embedded WebView2; after the user completes verification and confirms continuation, the Launcher may retry the download with the necessary cookies.
 
 9.2 The plugin store may display, download, and install third-party plugins. Store information is supplied by plugin authors or catalogue maintainers, and we do not guarantee its accuracy, security, legality, or continued availability.
 
-9.3 Users may disable automatic update checks, Discord presence, the MCP Server, or other network options, but doing so may prevent access to corresponding features or timely security fixes.
+9.3 Users may disable automatic update checks, Discord presence, the MCP Server, or other network options, and may cancel verification or abort an update download when a verification page appears; disabling these features may prevent access to the corresponding functionality or timely security fixes.
 
 9.4 Log export redacts recognizable information such as tokens, UUIDs, IP addresses, local user names, and email addresses locally by default; unredacted content is exported only when the user affirmatively selects that option. Whether or not sensitive content is included, an archive may still contain local paths, server host names, plugin data, or other information that cannot be identified reliably. The Launcher warns users not to share it publicly and recommends sending it privately to the developer for troubleshooting.
 

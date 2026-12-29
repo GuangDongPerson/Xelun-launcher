@@ -1,6 +1,6 @@
 # Xelun 启动器及内置插件隐私政策
 
-**版本：** 2.1  
+**版本：** 2.3  
 **生效日期：** 2026 年 12 月 15 日  
 **最后更新：** 2026 年 12 月 15 日
 
@@ -86,7 +86,7 @@ Lunar Client、Badlion Client、Lunar Electron、Minecraft、用户选择的 Min
 | --- | --- |
 | 处理内容 | 游戏内玩家位置、速度、朝向、按键或移动输入、跳跃及落地状态、放置方块位置、游戏刻数、服务器名称、搭路模式与成绩结果 |
 | 处理目的 | 识别搭路动作、统计跳跃与计时、判断成功或失败、显示 HUD，以及生成本地历史记录和统计 |
-| 保存位置 | 客户端配置目录中的 `bridgetap.properties`；本地统计文件、历史记录及插件日志 |
+| 保存位置 | `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties`（Badlion 与 Lunar 共用）；本地统计文件、历史记录及插件日志 |
 | 本地保存内容 | HUD 与功能设置；按服务器、模式和时间汇总的次数、成功数、耗时、最佳和最差成绩；本地历史记录和诊断日志 |
 | 联网情况 | BridgeTap 插件本身不主动联网，不向开发者上传游戏坐标、服务器名称、玩家身份或成绩 |
 
@@ -120,11 +120,11 @@ Lunar Client、Badlion Client、Lunar Electron、Minecraft、用户选择的 Min
 
 | 场景 | 发送的信息 | 接收方 | 触发方式与目的 |
 | --- | --- | --- | --- |
-| Minecraft 登录会话刷新 | 刷新令牌、会话标识及认证请求内容 | Microsoft、Xbox、Minecraft 官方认证域名（包括 `login.live.com`、`auth.xboxlive.com`、`xsts.auth.xboxlive.com`、`api.minecraftservices.com`） | 用户直接启动 Lunar Client 且会话需要刷新，或 Badlion 启动过程中的认证接口要求刷新时，直接与官方服务通信 |
+| Minecraft 登录会话刷新 | 刷新令牌、会话标识及认证请求内容 | Microsoft、Xbox、Minecraft 官方认证域名（包括 `login.live.com`、`login.microsoftonline.com`、`auth.xboxlive.com`、`xsts.auth.xboxlive.com`、`api.minecraftservices.com`） | 用户直接启动 Lunar Client 且会话需要刷新，或 Badlion 启动过程中的认证接口要求刷新时，按令牌来源直接与相应官方服务通信 |
 | Badlion 无头会话认证 | Minecraft 账号显示名、UUID、访问令牌参与生成的认证握手和会话加入请求、临时 Lunar 会话令牌、Badlion JWT，以及 Badlion `fill_ip` 请求关联的网络地址 | Lunar Authenticator（`authenticator.lunarclientprod.com`）、Mojang 会话服务器（`sessionserver.mojang.com`）、Badlion Owl Messenger（`owlmessenger.badlion.net`） | 用户选择启动 Badlion Client 时，直接由用户设备上的无头宿主完成 Lunar Client 会话证明和 Badlion 令牌交换；启动器开发者不接收该等数据 |
 | Lunar Client / Badlion Client 本机原生启动与快速加入 | 所选账号的显示信息、加密后的账号数据、客户端版本与启动配置、所选服务器地址 | 用户本机上的 Lunar Client、Badlion Client、Lunar Electron 原生启动模块及其官方更新和运行依赖服务 | 用户点击启动客户端，或双击服务器以快速加入时；启动器开发者不接收该等数据 |
 | 已保存服务器状态查询 | 所选服务器的主机名或 IP、端口、Minecraft 状态握手、查询来源 IP 和连接时间 | 用户在 `servers.dat` 中保存并主动选择刷新的 Minecraft 服务器 | 用户打开服务器列表并刷新状态时；查询由用户设备直接发往该服务器 |
-| 启动器更新检查与下载 | IP 地址、User-Agent、请求路径；下载时不额外上传用户配置 | GitHub 及可选的镜像代理 `GH-Proxy.org`、`chenc.dev`、`ghp.keleyaa.com` | 用户手动检查、启用自动检查或下载更新时 |
+| 启动器更新检查与下载 | IP 地址、User-Agent、请求路径；中国大陆更新源触发人机验证时，还包括必要的验证 Cookie、浏览器存储和反滥用信号；下载时不额外上传用户配置 | GitHub、可选的镜像代理 `GH-Proxy.org`、`chenc.dev`、`ghp.keleyaa.com`，以及中国大陆更新源 `bridgetap.bond`（阿里云 ESA Pages） | 用户手动检查、启用自动检查或下载更新时；选择中国大陆更新源时，更新包及对应 SHA-256 文件直接从 `bridgetap.bond` 下载；触发阿里云人机验证时，启动器在嵌入式 WebView2 中打开真实验证页，并在用户确认继续后携带必要 Cookie 重试 |
 | 插件商店 | IP 地址、User-Agent、请求路径；安装时下载所选插件 JAR | GitHub 及同类 GitHub 镜像代理 | 用户打开商店、刷新目录、查询版本或选择安装插件时 |
 | 玩家头像 | Java 版玩家 UUID | `mc-heads.net`、`crafthead.net` | 展示当前登录账号或其他可选账号的头像时 |
 | Discord Rich Presence | 本地进程 ID、Discord 应用 ID、固定标题“Xelun Launcher”、当前运行状态文字、启动时间 | 本机 Discord 客户端；启用 Discord 状态显示后，进一步展示给 Discord 好友或查看者 | 用户未关闭该功能且本机运行 Discord 时；用户可随时在设置中关闭 |
@@ -180,7 +180,7 @@ MCP Server 默认关闭，默认监听地址为 `127.0.0.1`。开启后，获得
 4. `%LOCALAPPDATA%\Xelun\plugin\bridgetap-replays\data\`：本地回放、岛屿及相关临时文件；
 5. `%LOCALAPPDATA%\Xelun\client-launch.json`：所选启动客户端与 Lunar Electron 可执行文件路径缓存；
 6. `%LOCALAPPDATA%\Xelun\server-icons\`：以服务器地址的 SHA-256 值命名的服务器图标缓存；
-7. 游戏客户端配置目录：`servers.dat`、BridgeTap 的 `bridgetap.properties` 及本地统计和历史记录；
+7. 游戏客户端配置目录中的 `servers.dat`，以及 BridgeTap 在 `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties` 中的共享配置、本地统计和历史记录；
 8. Lunar Client/账号配置目录：用户原有 `settings/game/accounts.json`、账号切换或令牌刷新前生成的 `accounts.json.bak`、游戏配置和运行数据。启动器仅读写启动、账号选择、会话认证和快速加入功能所必需的文件；
 9. `%LOCALAPPDATA%\Xelun\runtime\badlion-headless-host.js`：当前版本写入的 Badlion 无头启动与会话认证脚本，其中不包含用户令牌。
 
@@ -193,7 +193,7 @@ MCP Server 默认关闭，默认监听地址为 `127.0.0.1`。开启后，获得
 3. BridgeTap Replays 会保留用户标记为保护或导入的回放；对于未保护、未导入的普通自动录制，插件在数量超过 50 条时优先删除最早的录制。用户可随时手动删除剩余文件。
 4. 岛屿文件、用户手动保存或导入的回放会一直保存至用户删除。
 5. 临时 Lunar 会话令牌和 Badlion JWT 仅在无头宿主内存中使用，随宿主进程退出而丢弃；刷新后的 Minecraft 令牌及 `accounts.json.bak` 备份按 Lunar Client 本地账号文件的保留方式保存，直至被覆盖、迁移或由用户删除。
-6. 删除启动器可执行文件不一定清除 `%APPDATA%\Xelun` 和 `%LOCALAPPDATA%\Xelun` 中的数据；如需彻底清除，应同时删除上述目录和游戏客户端中的 BridgeTap 配置、统计文件。
+6. 删除启动器可执行文件不一定清除 `%APPDATA%\Xelun` 和 `%LOCALAPPDATA%\Xelun` 中的数据；如需彻底清除，应同时删除上述目录（含 `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties`）和游戏客户端中的 BridgeTap 统计文件。
 
 ### 7.3 上传回放的保存期限
 
@@ -262,7 +262,8 @@ MCP Server 默认关闭，默认监听地址为 `127.0.0.1`。开启后，获得
 4. 关闭自动录制、自动注入或自动启动；
 5. 停用、删除相应内置或第三方插件；
 6. 停止上传回放，并在需要时请求删除已上传记录；
-7. 不再打开插件商店、不再获取头像、不再刷新已保存服务器状态、不再使用快速加入或不再使用外部账户刷新功能。
+7. 不再打开插件商店、不再获取头像、不再刷新已保存服务器状态、不再使用快速加入或不再使用外部账户刷新功能；
+8. 在出现人机验证时取消验证，或中止中国大陆线路的更新下载。
 
 撤回同意不影响撤回前基于用户同意或主动操作已经完成的处理，也不影响为实现本地核心功能依法必须处理的信息。
 
@@ -282,8 +283,8 @@ MCP Server 默认关闭，默认监听地址为 `127.0.0.1`。开启后，获得
 
 1. 启动器主体不使用网站跟踪 Cookie，也不运行广告或跨站行为追踪技术。
 2. 启动器界面可能使用 WebView2 的本地存储保存语言、界面状态或主题相关设置；数据保存在本机 WebView2 用户数据目录中。
-3. 中国大陆线路回放上传触发阿里云人机验证时，启动器会在嵌入式 WebView2 中打开真实的 `https://bridgetap.bond` 页面。该页面可能使用完成安全验证所必需的 Cookie、浏览器存储和反滥用脚本；相关 Cookie 保存在本机 WebView2 Cookie 容器中，并在用户确认继续上传后用于向 `bridgetap.bond` 提交验证与重试请求。
-4. 嵌入式验证网页受网站自身隐私政策约束。用户取消验证时，启动器会关闭弹窗并将验证框架导航至空白页；WebView2 中网站 Cookie 的实际清除时间仍受该站点 Cookie 到期规则和 WebView2 数据管理机制影响。
+3. 中国大陆线路回放上传或启动器更新下载触发阿里云人机验证时，启动器会在嵌入式 WebView2 中打开真实的 `https://bridgetap.bond` 页面。该页面可能使用完成安全验证所必需的 Cookie、浏览器存储和反滥用脚本；相关 Cookie 保存在本机 WebView2 Cookie 容器中，并在用户确认继续上传或下载后用于向 `bridgetap.bond` 提交验证与重试请求。
+4. 嵌入式验证网页受网站自身隐私政策约束。用户取消验证或中止相应下载时，启动器会关闭弹窗并将验证框架导航至空白页；WebView2 中网站 Cookie 的实际清除时间仍受该站点 Cookie 到期规则和 WebView2 数据管理机制影响。
 
 ## 十一、隐私请求与联系方式
 

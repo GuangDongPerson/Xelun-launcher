@@ -1,6 +1,7 @@
 //! Update check, mirror probing, download and apply.
 //!
-//! Ported from `updater.js` with the same endpoints, the same three mirror prefixes, the same
+//! Ported from `updater.js` with the same endpoints, the GitHub mirror prefixes plus the native
+//! Mainland China asset mirror, the same
 //! `{version, tag, notes, asset:{name,url,size}, sha}` update object, and the same event names
 //! (`update:available` / `update:progress` / `update:mirror`) — the renderer's update card is
 //! untouched.
@@ -20,23 +21,108 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub const REPO: &str = "GuangDongPerson/bridgetap-launcher";
+pub const DOMESTIC_SITE: &str = "https://bridgetap.bond/";
 const API_LATEST: &str = "https://api.github.com/repos/GuangDongPerson/bridgetap-launcher/releases/latest";
+const BRIDGETAP_LATEST: &str = "https://bridgetap.bond/xelun/latest.json";
 const UA: &str = "Xelun-Launcher-Updater";
+const PROBE_SAMPLE_BYTES: u64 = 4 * 1024 * 1024;
+const PROBE_WARMUP_BYTES: u64 = 64 * 1024;
+const PROBE_MAX_DURATION: Duration = Duration::from_secs(3);
+const SEGMENTED_MIN_BYTES: u64 = 1024 * 1024;
+const SEGMENTED_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const SEGMENTED_THREADS: usize = 16;
 
-/// The three routes the Electron build shipped. Order matters for `check(via: mirror)`: the first one
-/// that answers is adopted.
-/// Electron 版的三条线路，顺序对 `check(via: mirror)` 有意义：第一条给出结果的即采用。
-const MIRRORS: &[(&str, &str, &str)] = &[
-    ("gh-proxy-org", "GH-Proxy.org", "https://gh-proxy.org/"),
-    ("chenc", "chenc.dev", "https://github.chenc.dev/"),
-    ("keleyaa", "keleyaa", "https://ghp.keleyaa.com/"),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MirrorKind {
+    /// Prefixes the complete GitHub URL, including API URLs.
+    GithubProxy,
+    /// Hosts versioned release assets under `base + releases/download/<tag>/<file>`.
+    DirectAssets,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MirrorRoute {
+    id: &'static str,
+    name: &'static str,
+    host: &'static str,
+    base: &'static str,
+    kind: MirrorKind,
+}
+
+/// Update routes. `check(via: mirror)` uses only GitHub proxies; probes and downloads also use the
+/// native static asset mirror because it does not proxy GitHub API requests.
+/// 更新线路。`check(via: mirror)` 只使用 GitHub 代理；测速和下载同时使用原生静态资源镜像，
+/// 因为它不代理 GitHub API 请求。
+const MIRRORS: &[MirrorRoute] = &[
+    MirrorRoute {
+        id: "bridgetap-cn",
+        name: "中国大陆线路",
+        host: "bridgetap.bond",
+        base: "https://bridgetap.bond/xelun/",
+        kind: MirrorKind::DirectAssets,
+    },
+    MirrorRoute {
+        id: "gh-proxy-org",
+        name: "GH-Proxy.org",
+        host: "gh-proxy.org",
+        base: "https://gh-proxy.org/",
+        kind: MirrorKind::GithubProxy,
+    },
+    MirrorRoute {
+        id: "chenc",
+        name: "chenc.dev",
+        host: "github.chenc.dev",
+        base: "https://github.chenc.dev/",
+        kind: MirrorKind::GithubProxy,
+    },
+    MirrorRoute {
+        id: "keleyaa",
+        name: "keleyaa",
+        host: "ghp.keleyaa.com",
+        base: "https://ghp.keleyaa.com/",
+        kind: MirrorKind::GithubProxy,
+    },
 ];
+
+fn safe_path_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn direct_asset_path(upstream: &str) -> Option<String> {
+    let (_, tail) = upstream.split_once("/releases/download/")?;
+    let tail = tail.split(['?', '#']).next().unwrap_or("");
+    let mut parts = tail.split('/');
+    let tag = parts.next()?;
+    let file = parts.next()?;
+    if parts.next().is_some() || !safe_path_segment(tag) || !safe_path_segment(file) {
+        return None;
+    }
+    Some(format!("releases/download/{tag}/{file}"))
+}
+
+impl MirrorRoute {
+    fn resolve(self, upstream: &str) -> Option<String> {
+        match self.kind {
+            MirrorKind::GithubProxy => Some(format!("{}{}", self.base, upstream)),
+            MirrorKind::DirectAssets => {
+                direct_asset_path(upstream).map(|path| format!("{}{}", self.base, path))
+            }
+        }
+    }
+}
 
 fn agent(host: &str) -> ureq::Agent {
     // Same stack as the store, and for the same reason: see `net.rs`.
@@ -44,15 +130,42 @@ fn agent(host: &str) -> ureq::Agent {
     crate::net::agent(host, Duration::from_secs(15), Duration::from_secs(30), UA)
 }
 
+fn route_agent(route: MirrorRoute) -> ureq::Agent {
+    if route.kind == MirrorKind::DirectAssets {
+        return crate::net::direct_agent(
+            Duration::from_secs(15),
+            Duration::from_secs(30),
+            crate::media::DOMESTIC_USER_AGENT,
+        );
+    }
+    agent(route.host)
+}
+
+fn probe_agent(route: MirrorRoute) -> ureq::Agent {
+    if route.kind == MirrorKind::DirectAssets {
+        return crate::net::direct_agent(
+            Duration::from_secs(8),
+            Duration::from_secs(6),
+            crate::media::DOMESTIC_USER_AGENT,
+        );
+    }
+    crate::net::agent(
+        route.host,
+        Duration::from_secs(8),
+        Duration::from_secs(6),
+        UA,
+    )
+}
+
 pub fn routes() -> Value {
     Value::Array(
         MIRRORS
             .iter()
-            .map(|(id, name, prefix)| {
+            .map(|route| {
                 json!({
-                    "id": id,
-                    "name": name,
-                    "host": prefix.trim_start_matches("https://").trim_end_matches('/')
+                    "id": route.id,
+                    "name": route.name,
+                    "host": route.host
                 })
             })
             .collect(),
@@ -93,6 +206,26 @@ fn fetch_json(url: &str) -> Result<Value, String> {
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|error| error.to_string())?;
+    response.into_json::<Value>().map_err(|error| error.to_string())
+}
+
+fn fetch_bridgetap_feed() -> Result<Value, String> {
+    let response = crate::net::direct_agent(
+        Duration::from_secs(15),
+        Duration::from_secs(30),
+        crate::media::DOMESTIC_USER_AGENT,
+    )
+    .get(BRIDGETAP_LATEST)
+    .set("Accept", "application/json")
+    .call()
+    .map_err(|error| error.to_string())?;
+    let content_type = response
+        .header("Content-Type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("text/html") {
+        return Err("bridgetap.bond update feed requires verification".into());
+    }
     response.into_json::<Value>().map_err(|error| error.to_string())
 }
 
@@ -168,6 +301,11 @@ fn update_from_release(release: &Value, current: &str) -> Result<Option<Value>, 
             .map(|name| name.ends_with(".sha256"))
             .unwrap_or(false)
     });
+    let digest = exe["digest"]
+        .as_str()
+        .and_then(|value| value.strip_prefix("sha256:"))
+        .and_then(parse_sha256)
+        .or_else(|| release["sha256"].as_str().and_then(parse_sha256));
     Ok(Some(json!({
         "version": version,
         "tag": tag,
@@ -178,83 +316,256 @@ fn update_from_release(release: &Value, current: &str) -> Result<Option<Value>, 
             "size": exe["size"].as_u64().unwrap_or(0)
         },
         "shaUrl": sha_asset.map(|asset| asset["browser_download_url"].clone()).unwrap_or(Value::Null),
-        "sha": Value::Null
+        "sha": digest
     })))
 }
 
-/// `check({via})`. With `via: "mirror"`, routes are tried in `MIRRORS` order and the first answer wins
-/// — including "this repo really has no release", which is a working route.
-/// `check({via})`。`via: "mirror"` 时按 `MIRRORS` 顺序试，第一个给出结果的即采用——包括"这个仓库
-/// 确实没有 Release"，那说明线路是通的。
-pub fn check(via_mirror: bool, current: &str) -> Value {
+fn check_github(via_mirror: bool, current: &str) -> Result<Option<Value>, String> {
     if !via_mirror {
-        return match fetch_json(API_LATEST).and_then(|release| update_from_release(&release, current)) {
-            Ok(update) => json!({ "ok": true, "update": update, "via": "direct" }),
-            Err(error) => json!({ "ok": false, "error": error, "via": "direct" }),
-        };
+        return fetch_json(API_LATEST)
+            .and_then(|release| update_from_release(&release, current));
     }
     let mut last = String::new();
-    for (_, _, prefix) in MIRRORS {
-        let url = format!("{}{}", prefix, API_LATEST);
+    for route in MIRRORS
+        .iter()
+        .filter(|route| route.kind == MirrorKind::GithubProxy)
+    {
+        let Some(url) = route.resolve(API_LATEST) else {
+            continue;
+        };
         match fetch_json(&url).and_then(|release| update_from_release(&release, current)) {
-            Ok(update) => return json!({ "ok": true, "update": update, "via": "mirror" }),
+            Ok(update) => return Ok(update),
             Err(error) => last = error,
         }
     }
-    json!({ "ok": false, "error": last, "via": "mirror" })
+    Err(last)
+}
+
+fn check_bridgetap(current: &str) -> Result<Option<Value>, String> {
+    fetch_bridgetap_feed().and_then(|release| update_from_release(&release, current))
+}
+
+#[cfg(test)]
+fn combine_update_checks(
+    github: Result<Option<Value>, String>,
+    bridgetap: Result<Option<Value>, String>,
+) -> Value {
+    if let (Err(github), Err(bridgetap)) = (&github, &bridgetap) {
+        return json!({
+            "ok": false,
+            "error": format!("GitHub: {github}; bridgetap.bond: {bridgetap}"),
+            "via": "parallel"
+        });
+    }
+    let mut best: Option<Value> = None;
+    for candidate in [github.ok().flatten(), bridgetap.ok().flatten()]
+        .into_iter()
+        .flatten()
+    {
+        let newer_candidate = best
+            .as_ref()
+            .and_then(|current| current["version"].as_str())
+            .map(|current| {
+                newer(candidate["version"].as_str().unwrap_or(""), current)
+            })
+            .unwrap_or(true);
+        if newer_candidate {
+            best = Some(candidate);
+        }
+    }
+    json!({ "ok": true, "update": best, "via": "parallel" })
+}
+
+/// Fetch GitHub Release and bridgetap.bond's static update feed concurrently and keep the newest
+/// valid result. A failure on either side never blocks the other.
+pub fn check(via_mirror: bool, current: &str) -> Value {
+    use std::sync::mpsc;
+
+    let (sender, receiver) = mpsc::channel();
+    let github_current = current.to_string();
+    let github_sender = sender.clone();
+    std::thread::spawn(move || {
+        let _ = github_sender.send(("GitHub", check_github(via_mirror, &github_current)));
+    });
+    let bridgetap_current = current.to_string();
+    let bridgetap_sender = sender.clone();
+    std::thread::spawn(move || {
+        let _ = bridgetap_sender.send((
+            "bridgetap.bond",
+            check_bridgetap(&bridgetap_current),
+        ));
+    });
+    drop(sender);
+
+    let mut errors = Vec::new();
+    let mut up_to_date = false;
+    let mut wait = Duration::from_secs(40);
+    loop {
+        match receiver.recv_timeout(wait) {
+            Ok((_, Ok(Some(update)))) => {
+                return json!({ "ok": true, "update": update, "via": "parallel" });
+            }
+            Ok((_, Ok(None))) => {
+                up_to_date = true;
+                // One current feed is enough to answer "up to date"; give the other route a short
+                // grace period in case it knows about a release published moments earlier.
+                wait = Duration::from_secs(3);
+            }
+            Ok((source, Err(error))) => {
+                errors.push(format!("{source}: {error}"));
+                if errors.len() == 2 && !up_to_date {
+                    return json!({
+                        "ok": false,
+                        "error": errors.join("; "),
+                        "via": "parallel"
+                    });
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if up_to_date {
+        return json!({ "ok": true, "update": Value::Null, "via": "parallel" });
+    }
+    json!({
+        "ok": false,
+        "error": if errors.is_empty() {
+            "both update feeds timed out".to_string()
+        } else {
+            errors.join("; ")
+        },
+        "via": "parallel"
+    })
+}
+
+fn probe_speed(
+    elapsed: f64,
+    latency: f64,
+    measured_elapsed: Option<f64>,
+    measured: u64,
+    received: u64,
+) -> f64 {
+    if measured > 0 {
+        return measured as f64 / measured_elapsed.unwrap_or(0.001).max(0.001);
+    }
+    if received > 0 {
+        return received as f64 / (elapsed - latency).max(0.001);
+    }
+    0.0
+}
+
+fn probe_sort_key(item: &Value) -> (u8, u8, i64, i64) {
+    let pinned = if item["id"] == "bridgetap-cn" { 0 } else { 1 };
+    (
+        pinned,
+        if item["ok"].as_bool() == Some(true) { 0 } else { 1 },
+        -(item["speed"].as_f64().unwrap_or(0.0) as i64),
+        item["latency"].as_u64().unwrap_or(u64::MAX) as i64,
+    )
+}
+
+fn sort_probe_results(results: &mut [Value]) {
+    results.sort_by(|left, right| probe_sort_key(left).cmp(&probe_sort_key(right)));
 }
 
 /// Probe every route against the real asset and report one result per route.
 /// 对真实资产逐条测速，每条约一份结果。
 pub fn probe(asset_url: &str, current: &str, on_result: &dyn Fn(Value)) -> Value {
     let mut results = Vec::new();
-    for (id, name, prefix) in MIRRORS {
-        let url = format!("{}{}", prefix, asset_url);
+    for route in MIRRORS.iter().copied() {
         let started = Instant::now();
         let mut received: u64 = 0;
-        let ok = match agent(&crate::net::host_of(&url)).get(&url).set("Range", "bytes=0-262143").call() {
-            Ok(response) => {
-                let mut buffer = [0u8; 16 * 1024];
-                let mut stream = response.into_reader();
-                while let Ok(read) = stream.read(&mut buffer) {
-                    if read == 0 {
-                        break;
+        let mut measured: u64 = 0;
+        let mut first_byte_seconds: Option<f64> = None;
+        let mut measurement_started: Option<Instant> = None;
+        let ok = match route.resolve(asset_url) {
+            Some(url) => {
+                match probe_agent(route)
+                    .get(&url)
+                    .call()
+                {
+                    Ok(response) => {
+                        let content_type = response
+                            .header("Content-Type")
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        if content_type.contains("text/html") {
+                            // A direct route may serve Alibaba Cloud's challenge page. Keep it
+                            // selectable so the actual download can open the verification modal.
+                            route.kind == MirrorKind::DirectAssets
+                        } else {
+                            let mut buffer = [0u8; 32 * 1024];
+                            let mut stream = response.into_reader();
+                            // Match the real updater request: do not send Range. bridgetap.bond's
+                            // full-object path is substantially faster than partial ranges. We stop
+                            // the reader after the bounded sample instead of waiting for all 8 MB.
+                            while received < PROBE_SAMPLE_BYTES
+                                && started.elapsed() < PROBE_MAX_DURATION
+                            {
+                                match stream.read(&mut buffer) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(read) => {
+                                        let now = Instant::now();
+                                        let was_warm = received >= PROBE_WARMUP_BYTES;
+                                        received += read as u64;
+                                        if first_byte_seconds.is_none() {
+                                            first_byte_seconds =
+                                                Some(started.elapsed().as_secs_f64());
+                                        }
+                                        if was_warm {
+                                            if measurement_started.is_none() {
+                                                measurement_started = Some(now);
+                                            }
+                                            measured += read as u64;
+                                        } else if received >= PROBE_WARMUP_BYTES {
+                                            measurement_started = Some(now);
+                                            measured = 0;
+                                        }
+                                    }
+                                }
+                            }
+                            received > 0
+                        }
                     }
-                    received += read as u64;
-                    if received >= 256 * 1024 {
-                        break;
+                    Err(ureq::Error::Status(status, response))
+                        if route.kind == MirrorKind::DirectAssets
+                            && matches!(status, 403 | 429 | 503)
+                            && response
+                                .header("Content-Type")
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .contains("text/html") =>
+                    {
+                        // Alibaba Cloud can challenge the probe itself. Keep the route selectable so
+                        // the real download can open the verification page and retry with cookies.
+                        true
                     }
+                    Err(_) => false,
                 }
-                true
             }
-            Err(_) => false,
+            None => false,
         };
         let elapsed = started.elapsed().as_secs_f64().max(0.001);
+        let latency = first_byte_seconds.unwrap_or(elapsed);
+        let measured_elapsed = measurement_started.map(|instant| instant.elapsed().as_secs_f64());
+        let speed = probe_speed(elapsed, latency, measured_elapsed, measured, received);
         let result = json!({
-            "id": id,
-            "name": name,
-            "host": prefix.trim_start_matches("https://").trim_end_matches('/'),
+            "id": route.id,
+            "name": route.name,
+            "host": route.host,
             "ok": ok,
             "code": if ok { 200 } else { 0 },
-            "latency": (elapsed * 1000.0).round(),
-            "speed": (received as f64 / elapsed).round(),
+            "latency": (latency * 1000.0).round(),
+            "speed": speed.round(),
             "received": received
         });
         on_result(result.clone());
         results.push(result);
     }
-    // Same ranking as the JS: unusable last, then fastest, then lowest latency.
-    // 与 JS 相同的排序：不可用垫底，然后快的在前，再按延迟升序。
-    results.sort_by(|a, b| {
-        let key = |item: &Value| {
-            (
-                if item["ok"].as_bool() == Some(true) { 0 } else { 1 },
-                -(item["speed"].as_f64().unwrap_or(0.0) as i64),
-                item["latency"].as_u64().unwrap_or(u64::MAX) as i64,
-            )
-        };
-        key(a).cmp(&key(b))
-    });
+    // The UI inserts the direct GitHub row first, so pinning bridgetap-cn first here makes the
+    // Mainland China route permanently second. Remaining routes keep the existing quality ranking.
+    sort_probe_results(&mut results);
     let _ = current;
     json!({ "ok": true, "results": results })
 }
@@ -266,83 +577,437 @@ fn update_dir() -> PathBuf {
     base.join("Xelun").join("update")
 }
 
-/// Download the asset, streaming progress, and verify it when a checksum is available.
-/// 下载资产、推送进度，并在能拿到校验和时验证。
-pub fn download(update: &Value, mirror: Option<&str>, on_progress: &dyn Fn(u64, u64)) -> Value {
-    let url = update["asset"]["url"].as_str().unwrap_or("");
-    let name = update["asset"]["name"].as_str().unwrap_or("Xelun-Launcher.exe");
-    let total = update["asset"]["size"].as_u64().unwrap_or(0);
-    if url.is_empty() {
-        return json!({ "ok": false, "error": "update has no asset url" });
+fn parse_sha256(text: &str) -> Option<String> {
+    let digest = text
+        .split_whitespace()
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(digest)
+}
+
+fn checksum_candidates(upstream: &str, selected: Option<MirrorRoute>) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Some(route) = selected {
+        if let Some(url) = route.resolve(upstream) {
+            candidates.push(url);
+        }
     }
-    let target = match mirror {
-        Some(id) => MIRRORS
-            .iter()
-            .find(|(route, _, _)| *route == id)
-            .map(|(_, _, prefix)| format!("{}{}", prefix, url))
-            .unwrap_or_else(|| url.to_string()),
-        None => url.to_string(),
-    };
+    if !candidates.iter().any(|url| url == upstream) {
+        candidates.push(upstream.to_string());
+    }
+    candidates
+}
 
-    let dir = update_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join(name);
-    let partial = file.with_extension("part");
+fn verification_value(headers: &[(String, String)]) -> Value {
+    let cookies = headers
+        .iter()
+        .filter(|(name, _)| name == "set-cookie")
+        .filter_map(|(_, value)| value.split(';').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    json!({
+        "ok": false,
+        "code": "verification-required",
+        "error": "The Mainland China update source requires human verification.",
+        "verificationUrl": DOMESTIC_SITE,
+        "verificationCookies": cookies,
+        "canRetry": true
+    })
+}
 
-    let response = match agent(&crate::net::host_of(&target)).get(&target).call() {
+fn resource_requires_verification(
+    status: u16,
+    content_type: &str,
+    headers: &[(String, String)],
+    body: &str,
+) -> bool {
+    let content_type = content_type.to_ascii_lowercase();
+    let html_challenge = (200..300).contains(&status) && content_type.contains("text/html");
+    html_challenge
+        || crate::media::is_captcha_response(status, &content_type, headers, body)
+}
+
+fn request_resource(
+    url: &str,
+    selected: Option<MirrorRoute>,
+    cookie: &str,
+) -> Result<ureq::Response, Value> {
+    request_resource_inner(url, selected, cookie, None)
+}
+
+fn request_resource_range(
+    url: &str,
+    selected: Option<MirrorRoute>,
+    cookie: &str,
+    start: u64,
+    end: u64,
+) -> Result<ureq::Response, Value> {
+    request_resource_inner(url, selected, cookie, Some((start, end)))
+}
+
+fn request_resource_inner(
+    url: &str,
+    selected: Option<MirrorRoute>,
+    cookie: &str,
+    range: Option<(u64, u64)>,
+) -> Result<ureq::Response, Value> {
+    let host = crate::net::host_of(url);
+    let http = selected.map(route_agent).unwrap_or_else(|| agent(&host));
+    let mut request = http.get(url);
+    if selected.is_some_and(|route| route.kind == MirrorKind::DirectAssets)
+        && !cookie.trim().is_empty()
+    {
+        request = request.set("Cookie", cookie);
+    }
+    if let Some((start, end)) = range {
+        request = request
+            .set("Range", &format!("bytes={start}-{end}"))
+            .set("Accept-Encoding", "identity");
+    }
+    let response = match request.call() {
         Ok(response) => response,
-        Err(error) => return json!({ "ok": false, "error": error.to_string() }),
+        Err(ureq::Error::Status(_, response)) => response,
+        Err(error) => return Err(json!({ "ok": false, "error": error.to_string() })),
     };
+    let status = response.status();
+    let content_type = response
+        .header("Content-Type")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let direct = selected.is_some_and(|route| route.kind == MirrorKind::DirectAssets);
+    if direct
+        && (content_type.contains("text/html")
+            || matches!(status, 403 | 429 | 503))
+    {
+        let headers = crate::media::response_headers(&response);
+        let body = crate::media::read_response_body(response);
+        if resource_requires_verification(status, &content_type, &headers, &body) {
+            return Err(verification_value(&headers));
+        }
+        return Err(json!({
+            "ok": false,
+            "code": "http",
+            "error": format!("HTTP {status}")
+        }));
+    }
+    if status >= 400 {
+        return Err(json!({
+            "ok": false,
+            "code": "http",
+            "error": format!("HTTP {status}")
+        }));
+    }
+    Ok(response)
+}
 
+fn fetch_checksum(
+    update: &Value,
+    selected: Option<MirrorRoute>,
+    cookie: &str,
+) -> Result<Option<String>, Value> {
+    let Some(upstream) = update["shaUrl"].as_str() else {
+        return Ok(None);
+    };
+    for (index, url) in checksum_candidates(upstream, selected).into_iter().enumerate() {
+        let route = if index == 0 { selected } else { None };
+        match request_resource(&url, route, cookie) {
+            Ok(response) => {
+                if let Some(digest) = response
+                    .into_string()
+                    .ok()
+                    .as_deref()
+                    .and_then(parse_sha256)
+                {
+                    return Ok(Some(digest));
+                }
+            }
+            Err(error) if error["code"] == "verification-required" => {
+                return Err(error);
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+fn record_worker_error(
+    slot: &Mutex<Option<Value>>,
+    cancel: &AtomicBool,
+    error: Value,
+) {
+    if let Ok(mut pending) = slot.lock() {
+        if pending.is_none() {
+            *pending = Some(error);
+        }
+    }
+    cancel.store(true, Ordering::SeqCst);
+}
+
+fn segmented_download(
+    url: &str,
+    route: MirrorRoute,
+    cookie: &str,
+    total: u64,
+    on_progress: &dyn Fn(u64, u64),
+) -> Result<Vec<u8>, Value> {
+    let workers = ((total.div_ceil(256 * 1024)) as usize)
+        .clamp(1, SEGMENTED_THREADS);
+    let segment_size = total.div_ceil(workers as u64);
+    let shared_error = Arc::new(Mutex::new(None::<Value>));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let completed = Arc::new(AtomicU64::new(0));
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for index in 0..workers {
+            let start = index as u64 * segment_size;
+            if start >= total {
+                break;
+            }
+            let end = (start + segment_size).min(total) - 1;
+            let url = url.to_string();
+            let cookie = cookie.to_string();
+            let shared_error = shared_error.clone();
+            let cancel = cancel.clone();
+            let completed = completed.clone();
+            handles.push(scope.spawn(move || -> Result<(usize, Vec<u8>), ()> {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(());
+                }
+                let response =
+                    match request_resource_range(&url, Some(route), &cookie, start, end) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            record_worker_error(&shared_error, &cancel, error);
+                            return Err(());
+                        }
+                    };
+                if response.status() != 206 {
+                    record_worker_error(
+                        &shared_error,
+                        &cancel,
+                        json!({
+                            "ok": false,
+                            "code": "range-unsupported",
+                            "error": format!("expected HTTP 206, got HTTP {}", response.status())
+                        }),
+                    );
+                    return Err(());
+                }
+                let expected = (end - start + 1) as usize;
+                let mut bytes = Vec::with_capacity(expected);
+                let mut reader = response.into_reader();
+                let mut buffer = [0u8; 64 * 1024];
+                while bytes.len() < expected {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(());
+                    }
+                    match reader.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            let take = read.min(expected - bytes.len());
+                            bytes.extend_from_slice(&buffer[..take]);
+                            completed.fetch_add(take as u64, Ordering::Relaxed);
+                        }
+                        Err(error) => {
+                            record_worker_error(
+                                &shared_error,
+                                &cancel,
+                                json!({ "ok": false, "error": error.to_string() }),
+                            );
+                            return Err(());
+                        }
+                    }
+                }
+                if bytes.len() != expected {
+                    record_worker_error(
+                        &shared_error,
+                        &cancel,
+                        json!({
+                            "ok": false,
+                            "error": "segmented download ended early",
+                            "received": bytes.len(),
+                            "expected": expected
+                        }),
+                    );
+                    return Err(());
+                }
+                Ok((index, bytes))
+            }));
+        }
+
+        while handles.iter().any(|handle| !handle.is_finished()) {
+            on_progress(completed.load(Ordering::Relaxed).min(total), total);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let mut chunks = (0..workers)
+            .map(|_| None)
+            .collect::<Vec<Option<Vec<u8>>>>();
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok((index, bytes))) => chunks[index] = Some(bytes),
+                Ok(Err(())) | Err(_) => {}
+            }
+        }
+        if let Some(error) = shared_error.lock().ok().and_then(|pending| pending.clone()) {
+            return Err(error);
+        }
+
+        let mut all = Vec::with_capacity(total as usize);
+        for chunk in chunks {
+            let Some(chunk) = chunk else {
+                return Err(json!({
+                    "ok": false,
+                    "error": "segmented download left a missing chunk"
+                }));
+            };
+            all.extend_from_slice(&chunk);
+        }
+        if all.len() as u64 != total {
+            return Err(json!({
+                "ok": false,
+                "error": "segmented download size mismatch",
+                "received": all.len(),
+                "expected": total
+            }));
+        }
+        on_progress(total, total);
+        Ok(all)
+    })
+}
+
+fn streaming_download(
+    url: &str,
+    selected: Option<MirrorRoute>,
+    cookie: &str,
+    partial: &std::path::Path,
+    total: u64,
+    on_progress: &dyn Fn(u64, u64),
+) -> Result<String, Value> {
+    let response = request_resource(url, selected, cookie)?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
     let mut stream = response.into_reader();
-    let mut handle = match std::fs::File::create(&partial) {
-        Ok(handle) => handle,
-        Err(error) => return json!({ "ok": false, "error": error.to_string() }),
-    };
+    let mut handle = std::fs::File::create(partial)
+        .map_err(|error| json!({ "ok": false, "error": error.to_string() }))?;
     let mut buffer = [0u8; 64 * 1024];
     loop {
         match stream.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
                 if handle.write_all(&buffer[..read]).is_err() {
-                    return json!({ "ok": false, "error": "cannot write the update file" });
+                    return Err(json!({ "ok": false, "error": "cannot write the update file" }));
                 }
                 hasher.update(&buffer[..read]);
                 received += read as u64;
                 on_progress(received, total);
             }
             Err(error) => {
-                let _ = std::fs::remove_file(&partial);
-                return json!({ "ok": false, "error": error.to_string() });
+                let _ = std::fs::remove_file(partial);
+                return Err(json!({ "ok": false, "error": error.to_string() }));
             }
         }
     }
     drop(handle);
     if total > 0 && received != total {
-        let _ = std::fs::remove_file(&partial);
-        return json!({ "ok": false, "error": "download ended early", "received": received, "total": total });
+        let _ = std::fs::remove_file(partial);
+        return Err(json!({
+            "ok": false,
+            "error": "download ended early",
+            "received": received,
+            "total": total
+        }));
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Download the asset, streaming progress, and verify it when a checksum is available.
+/// 下载资产、推送进度，并在能拿到校验和时验证。
+pub fn download(
+    update: &Value,
+    mirror: Option<&str>,
+    cookie: &str,
+    on_progress: &dyn Fn(u64, u64),
+) -> Value {
+    let url = update["asset"]["url"].as_str().unwrap_or("");
+    let name = update["asset"]["name"].as_str().unwrap_or("Xelun-Launcher.exe");
+    let total = update["asset"]["size"].as_u64().unwrap_or(0);
+    if url.is_empty() {
+        return json!({ "ok": false, "error": "update has no asset url" });
+    }
+    let selected = mirror.and_then(|id| MIRRORS.iter().copied().find(|route| route.id == id));
+    let target = selected
+        .and_then(|route| route.resolve(url))
+        .unwrap_or_else(|| url.to_string());
+
+    // Fetch and validate the checksum first. Besides avoiding a large wasted download on a bad
+    // release, this lets Alibaba Cloud's challenge surface before any partial launcher file exists.
+    // 先获取并校验 SHA-256。除了避免下载完大文件才发现版本异常外，也会在创建任何更新临时文件前
+    // 识别阿里云人机挑战。
+    let declared_checksum =
+        update["sha"].as_str().is_some() || update["shaUrl"].as_str().is_some();
+    let expected = match update["sha"].as_str().and_then(parse_sha256) {
+        Some(digest) => Some(digest),
+        None => match fetch_checksum(update, selected, cookie) {
+            Ok(digest) => digest,
+            Err(error) => return error,
+        },
+    };
+    if declared_checksum && expected.is_none() {
+        return json!({
+            "ok": false,
+            "code": "noChecksum",
+            "error": "could not download the declared checksum"
+        });
     }
 
-    let actual = hex::encode(hasher.finalize());
-    // The checksum comes either from a dedicated asset or from the release notes; when neither is
-    // available the download is accepted and the hash is reported so a failure can be diagnosed.
-    // 校验和要么来自单独的资产，要么写在发布说明里；两者都没有时接受这次下载并回报哈希，便于事后诊断。
-    let expected = update["sha"].as_str().map(|s| s.to_string()).or_else(|| {
-        update["shaUrl"].as_str().and_then(|url| {
-            agent(&crate::net::host_of(url))
-                .get(url)
-                .call()
-                .ok()
-                .and_then(|response| response.into_string().ok())
-                .map(|text| text.split_whitespace().next().unwrap_or("").to_lowercase())
-        })
+    let dir = update_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join(name);
+    let partial = file.with_extension("part");
+
+    let segmented_route = selected.filter(|route| {
+        route.kind == MirrorKind::DirectAssets
+            && total >= SEGMENTED_MIN_BYTES
+            && total <= SEGMENTED_MAX_BYTES
     });
+    let actual = if let Some(route) = segmented_route {
+        match segmented_download(&target, route, cookie, total, on_progress) {
+            Ok(bytes) => {
+                if let Err(error) = std::fs::write(&partial, &bytes) {
+                    return json!({ "ok": false, "error": error.to_string() });
+                }
+                hex::encode(Sha256::digest(&bytes))
+            }
+            Err(error) if error["code"] == "range-unsupported" => {
+                match streaming_download(&target, selected, cookie, &partial, total, on_progress) {
+                    Ok(digest) => digest,
+                    Err(error) => return error,
+                }
+            }
+            Err(error) => return error,
+        }
+    } else {
+        match streaming_download(&target, selected, cookie, &partial, total, on_progress) {
+            Ok(digest) => digest,
+            Err(error) => return error,
+        }
+    };
     if let Some(expected) = expected {
         if !expected.is_empty() && expected != actual {
             let _ = std::fs::remove_file(&partial);
-            return json!({ "ok": false, "error": "checksum mismatch", "expected": expected, "actual": actual });
+            return json!({
+                "ok": false,
+                "code": "checksumMismatch",
+                "error": "checksum mismatch",
+                "expected": expected,
+                "actual": actual
+            });
         }
     }
     if let Err(error) = std::fs::rename(&partial, &file) {
@@ -494,6 +1159,216 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bridgetap_mirror_maps_release_assets_and_checksums_to_the_same_version_path() {
+        let route = MIRRORS
+            .iter()
+            .copied()
+            .find(|route| route.id == "bridgetap-cn")
+            .unwrap();
+        assert_eq!(route.kind, MirrorKind::DirectAssets);
+        assert_eq!(route.name, "中国大陆线路");
+        assert_eq!(route.host, "bridgetap.bond");
+        assert_eq!(
+            route.resolve(
+                "https://github.com/GuangDongPerson/bridgetap-launcher/releases/download/v2.1.6/Xelun-Launcher-2.1.6.exe"
+            ),
+            Some(
+                "https://bridgetap.bond/xelun/releases/download/v2.1.6/Xelun-Launcher-2.1.6.exe"
+                    .into()
+            )
+        );
+        assert_eq!(
+            route.resolve(
+                "https://github.com/GuangDongPerson/bridgetap-launcher/releases/download/v2.1.6/Xelun-Launcher-2.1.6.exe.sha256"
+            ),
+            Some(
+                "https://bridgetap.bond/xelun/releases/download/v2.1.6/Xelun-Launcher-2.1.6.exe.sha256"
+                    .into()
+            )
+        );
+        assert!(route
+            .resolve("https://github.com/example/not-a-release/archive.zip")
+            .is_none());
+        assert!(route
+            .resolve("https://github.com/o/r/releases/download/v1/../secret")
+            .is_none());
+    }
+
+    #[test]
+    fn bridgetap_downloads_the_checksum_before_falling_back_to_github() {
+        let route = MIRRORS
+            .iter()
+            .copied()
+            .find(|route| route.id == "bridgetap-cn")
+            .unwrap();
+        let upstream =
+            "https://github.com/GuangDongPerson/bridgetap-launcher/releases/download/v2.1.6/Xelun-Launcher-2.1.6.exe.sha256";
+        assert_eq!(
+            checksum_candidates(upstream, Some(route)),
+            vec![
+                "https://bridgetap.bond/xelun/releases/download/v2.1.6/Xelun-Launcher-2.1.6.exe.sha256"
+                    .to_string(),
+                upstream.to_string()
+            ]
+        );
+    }
+
+    #[test]
+    #[ignore = "network: checks the latest GitHub release with an old diagnostic version and downloads through bridgetap.bond"]
+    fn live_update_check_ignores_version_and_downloads_via_bridgetap() {
+        let checked = {
+            let direct = check(false, "0.0.0");
+            if direct["ok"] == true {
+                direct
+            } else {
+                check(true, "0.0.0")
+            }
+        };
+        assert_eq!(checked["ok"], true, "update check failed: {checked}");
+        let update = checked["update"].clone();
+        assert!(!update["version"].as_str().unwrap_or("").is_empty());
+        let probe_started = Instant::now();
+        let probe_results = probe(
+            update["asset"]["url"].as_str().unwrap_or(""),
+            "",
+            &|_| {},
+        );
+        let probe_elapsed = probe_started.elapsed().as_secs_f64();
+        eprintln!(
+            "LIVE_PROBE_MS={} LIVE_PROBE={}",
+            (probe_elapsed * 1000.0).round(),
+            serde_json::to_string(&probe_results).unwrap()
+        );
+        let china = probe_results["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|result| result["id"] == "bridgetap-cn")
+            .unwrap();
+        assert_eq!(china["ok"], true, "Mainland China probe failed: {china}");
+        assert!(china["received"].as_u64().unwrap_or(0) > 0);
+        assert!(china["speed"].as_f64().unwrap_or(0.0) > 0.0);
+
+        let root = std::env::temp_dir().join(format!("xelun-live-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let previous = std::env::var_os("LOCALAPPDATA");
+        std::env::set_var("LOCALAPPDATA", &root);
+        let download_started = Instant::now();
+        let result = download(&update, Some("bridgetap-cn"), "", &|_, _| {});
+        let download_elapsed = download_started.elapsed().as_secs_f64();
+        match previous {
+            Some(value) => std::env::set_var("LOCALAPPDATA", value),
+            None => std::env::remove_var("LOCALAPPDATA"),
+        }
+        assert_eq!(result["ok"], true, "download failed: {result}");
+        eprintln!(
+            "LIVE_DOWNLOAD_MS={} LIVE_DOWNLOAD_SHA={}",
+            (download_elapsed * 1000.0).round(),
+            result["sha"].as_str().unwrap_or("")
+        );
+        let file = PathBuf::from(result["file"].as_str().unwrap());
+        assert!(file.is_file());
+        assert!(is_portable_file(&file));
+        assert_eq!(
+            result["sha"],
+            json!(hex::encode(Sha256::digest(std::fs::read(&file).unwrap())))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_github_proxies_are_used_for_mirrored_api_checks() {
+        let ids: Vec<&str> = MIRRORS
+            .iter()
+            .filter(|route| route.kind == MirrorKind::GithubProxy)
+            .map(|route| route.id)
+            .collect();
+        assert_eq!(ids, vec!["gh-proxy-org", "chenc", "keleyaa"]);
+        assert!(routes()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|route| route["id"] == "bridgetap-cn"));
+    }
+
+    #[test]
+    fn checksum_text_must_be_a_full_sha256_digest() {
+        let digest = "48fe5a5cb9422618a939bc446922de33b02ba26fa4a99b4bb8f253b5912dc33c";
+        assert_eq!(
+            parse_sha256(&format!("{digest} *Xelun-Launcher-2.1.6.exe\n")),
+            Some(digest.into())
+        );
+        assert_eq!(parse_sha256("not-a-digest"), None);
+        assert_eq!(parse_sha256(&digest[..63]), None);
+    }
+
+    #[test]
+    fn speed_excludes_connection_handshake_and_uses_the_transfer_sample() {
+        assert_eq!(
+            probe_speed(
+                5.125,
+                5.0,
+                Some(0.125),
+                1_000_000,
+                1_064_000
+            ),
+            8_000_000.0
+        );
+        assert_eq!(probe_speed(2.0, 1.0, None, 0, 500_000), 500_000.0);
+        assert_eq!(probe_speed(2.0, 1.0, None, 0, 0), 0.0);
+    }
+
+    #[test]
+    fn mainland_route_stays_first_in_probe_results_so_ui_shows_it_second() {
+        let mut results = vec![
+            json!({ "id": "chenc", "ok": true, "speed": 9_000_000.0, "latency": 100 }),
+            json!({ "id": "bridgetap-cn", "ok": false, "speed": 0.0, "latency": 9999 }),
+            json!({ "id": "gh-proxy-org", "ok": true, "speed": 8_000_000.0, "latency": 200 }),
+        ];
+        sort_probe_results(&mut results);
+        assert_eq!(results[0]["id"], "bridgetap-cn");
+        assert_eq!(results[1]["id"], "chenc");
+        assert_eq!(results[2]["id"], "gh-proxy-org");
+    }
+
+    #[test]
+    fn bridgetap_challenge_responses_become_a_retryable_verification_result() {
+        let headers = vec![(
+            "set-cookie".to_string(),
+            "acw_tc=seed; Path=/; HttpOnly".to_string(),
+        )];
+        assert!(resource_requires_verification(
+            200,
+            "text/html; charset=utf-8",
+            &[],
+            "<html><script>acw_sc__v2='challenge'</script></html>"
+        ));
+        assert!(resource_requires_verification(
+            403,
+            "text/html; charset=utf-8",
+            &[],
+            "<html><title>Human verification</title></html>"
+        ));
+        assert!(!resource_requires_verification(
+            403,
+            "application/xml",
+            &headers,
+            "<Error><Code>AccessForbidden</Code></Error>"
+        ));
+        assert!(!resource_requires_verification(
+            200,
+            "application/x-msdos-program",
+            &headers,
+            "MZ"
+        ));
+        let result = verification_value(&headers);
+        assert_eq!(result["code"], "verification-required");
+        assert_eq!(result["verificationUrl"], DOMESTIC_SITE);
+        assert_eq!(result["verificationCookies"], json!(["acw_tc=seed"]));
+    }
+
+    #[test]
     fn elevation_error_is_recognised_by_its_os_code() {
         assert!(requires_elevation(&std::io::Error::from_raw_os_error(740)));
         assert!(!requires_elevation(&std::io::Error::from_raw_os_error(5)));
@@ -509,6 +1384,71 @@ mod tests {
         ];
         let picked = pick_asset(&assets).unwrap();
         assert_eq!(picked["name"], "Xelun-Portable-9.0.0.exe");
+    }
+
+    #[test]
+    fn release_asset_digest_avoids_a_separate_checksum_download() {
+        let digest =
+            "48fe5a5cb9422618a939bc446922de33b02ba26fa4a99b4bb8f253b5912dc33c";
+        let release = json!({
+            "tag_name": "v2.1.7",
+            "body": "",
+            "assets": [{
+                "name": "Xelun-Launcher-2.1.7.exe",
+                "size": 123,
+                "browser_download_url": "https://github.com/example/launcher/releases/download/v2.1.7/Xelun-Launcher-2.1.7.exe",
+                "digest": format!("sha256:{digest}")
+            }, {
+                "name": "Xelun-Launcher-2.1.7.exe.sha256",
+                "browser_download_url": "https://github.com/example/launcher/releases/download/v2.1.7/Xelun-Launcher-2.1.7.exe.sha256"
+            }]
+        });
+        let update = update_from_release(&release, "2.1.6")
+            .unwrap()
+            .unwrap();
+        assert_eq!(update["sha"], digest);
+        assert!(update["shaUrl"].as_str().is_some());
+    }
+
+    #[test]
+    fn bridgetap_feed_can_supply_the_sha256_directly() {
+        let digest =
+            "48fe5a5cb9422618a939bc446922de33b02ba26fa4a99b4bb8f253b5912dc33c";
+        let release = json!({
+            "tag_name": "v2.1.6",
+            "body": "Mainland feed",
+            "sha256": digest,
+            "assets": [{
+                "name": "Xelun-Launcher-2.1.6.exe",
+                "size": 123,
+                "browser_download_url": "https://github.com/example/launcher/releases/download/v2.1.6/Xelun-Launcher-2.1.6.exe"
+            }]
+        });
+        let update = update_from_release(&release, "2.1.5")
+            .unwrap()
+            .unwrap();
+        assert_eq!(update["sha"], digest);
+    }
+
+    #[test]
+    fn parallel_update_check_keeps_the_newest_successful_feed() {
+        let github = Ok(Some(json!({ "version": "2.1.6" })));
+        let bridgetap = Ok(Some(json!({ "version": "2.1.7" })));
+        let result = combine_update_checks(github, bridgetap);
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["update"]["version"], "2.1.7");
+        assert_eq!(result["via"], "parallel");
+
+        let fallback = combine_update_checks(
+            Err("GitHub unavailable".into()),
+            Ok(Some(json!({ "version": "2.1.7" }))),
+        );
+        assert_eq!(fallback["ok"], true);
+        assert_eq!(fallback["update"]["version"], "2.1.7");
+
+        let current = combine_update_checks(Ok(None), Ok(None));
+        assert_eq!(current["ok"], true);
+        assert!(current["update"].is_null());
     }
 
     #[test]

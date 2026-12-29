@@ -1094,11 +1094,28 @@ fn handle_ipc(
         // 三个慢通道：HTTP 不能跑在事件循环线程上，回应稍后通过 `UserEvent::Reply` 送达，期间窗口照常绘制。
         "update:check" | "update:probe-mirrors" | "update:download" => {
             let channel = channel.to_string();
-            let args = args.to_vec();
+            let mut forwarded = args.to_vec();
+            if channel == "update:download" {
+                let supplied = forwarded
+                    .get(2)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let webview_cookies = webview
+                    .cookies_for_url(crate::media::DOMESTIC_SITE)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|item| (item.name().to_string(), item.value().to_string()))
+                    .collect::<Vec<_>>();
+                let cookie = crate::media::merge_cookie_header(&webview_cookies, supplied);
+                if forwarded.len() < 3 {
+                    forwarded.push(Value::Null);
+                }
+                forwarded[2] = json!(cookie);
+            }
             let version = app.lock().unwrap().version.clone();
             let sender = proxy.clone();
             std::thread::spawn(move || {
-                let payload = run_update(&channel, &args, &version, &sender);
+                let payload = run_update(&channel, &forwarded, &version, &sender);
                 let _ = sender.send_event(UserEvent::Reply { id, payload });
             });
         }
@@ -1308,7 +1325,8 @@ fn run_update(channel: &str, args: &[Value], version: &str, proxy: &EventLoopPro
         "update:download" => {
             let update = args.first().cloned().unwrap_or(Value::Null);
             let mirror = args.get(1).and_then(|v| v.as_str()).map(|v| v.to_string());
-            updater::download(&update, mirror.as_deref(), &|received, total| {
+            let cookie = args.get(2).and_then(|v| v.as_str()).unwrap_or("");
+            updater::download(&update, mirror.as_deref(), cookie, &|received, total| {
                 emit("update:progress", json!({ "received": received, "total": total }))
             })
         }

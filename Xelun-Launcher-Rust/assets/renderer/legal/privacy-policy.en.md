@@ -1,6 +1,6 @@
 # Xelun Launcher and Bundled Plugins Privacy Policy
 
-**Version:** 2.1  
+**Version:** 2.3  
 **Effective Date:** December 15, 2026  
 **Last Updated:** December 15, 2026
 
@@ -86,7 +86,7 @@ When the user triggers any network function, the receiving server may inevitably
 | --- | --- |
 | Information processed | In-game player position, velocity, orientation, key or movement input, jump and landing state, placed-block positions, game ticks, server name, bridging mode, and run results |
 | Purpose | Detect bridging actions, count jumps and timing, determine success or failure, display the HUD, and generate local history and statistics |
-| Storage location | `bridgetap.properties` in the client configuration directory; local statistics files, history records, and plugin logs |
+| Storage location | `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties` (shared by Badlion and Lunar); local statistics files, history records, and plugin logs |
 | Data stored locally | HUD and feature settings; counts, successful runs, elapsed times, best and worst results grouped by server, mode, and time; local history and diagnostic logs |
 | Network activity | The BridgeTap plugin itself does not initiate network requests and does not upload game coordinates, server names, player identity, or results to the developer |
 
@@ -120,11 +120,11 @@ We do not sell user personal information. Information is sent to the following r
 
 | Scenario | Information sent | Recipient | Trigger and purpose |
 | --- | --- | --- | --- |
-| Minecraft session refresh | Refresh token, session identifiers, and authentication request content | Official Microsoft, Xbox, and Minecraft authentication domains, including `login.live.com`, `auth.xboxlive.com`, `xsts.auth.xboxlive.com`, and `api.minecraftservices.com` | Direct communication with official services when Lunar Client is launched directly and the session needs refreshing, or when an authentication interface used during Badlion launch requires a refresh |
+| Minecraft session refresh | Refresh token, session identifiers, and authentication request content | Official Microsoft, Xbox, and Minecraft authentication domains, including `login.live.com`, `login.microsoftonline.com`, `auth.xboxlive.com`, `xsts.auth.xboxlive.com`, and `api.minecraftservices.com` | Direct communication with the appropriate official service, selected by token source, when Lunar Client is launched directly and the session needs refreshing, or when an authentication interface used during Badlion launch requires a refresh |
 | Badlion headless session authentication | Minecraft account display name and UUID, session-registration and authentication handshake data derived from the access token, the temporary Lunar session token, Badlion JWT, and network address information associated with Badlion’s `fill_ip` request | Lunar Authenticator (`authenticator.lunarclientprod.com`), the Mojang session server (`sessionserver.mojang.com`), and Badlion Owl Messenger (`owlmessenger.badlion.net`) | When the user chooses to launch Badlion Client, the headless host on the user’s device completes Lunar Client session proof and Badlion token exchange directly; the Launcher developer does not receive this data |
 | Lunar Client / Badlion Client local native launch and quick join | Display information for the selected account, encrypted account data, client version and launch configuration, and selected server address | Lunar Client, Badlion Client, and the Lunar Electron native launcher module on the user’s device, together with their official update and runtime-dependency services | When the user starts a client or double-clicks a server for quick join; the Launcher developer does not receive this data |
 | Saved-server status checks | Host name or IP address, port, Minecraft status handshake, source IP address, and connection time | The Minecraft server saved in `servers.dat` that the user selects for refresh | When the user opens and refreshes the server list; the request is sent directly from the user’s device to that server |
-| Launcher update checks and downloads | IP address, User-Agent, and request path; no additional user configuration is uploaded for downloads | GitHub and optional mirror proxies `GH-Proxy.org`, `chenc.dev`, and `ghp.keleyaa.com` | When the user manually checks, enables automatic checks, or downloads an update |
+| Launcher update checks and downloads | IP address, User-Agent, and request path; when the Mainland China source triggers human verification, necessary verification cookies, browser storage, and anti-abuse signals; no additional user configuration is uploaded for downloads | GitHub, optional mirror proxies `GH-Proxy.org`, `chenc.dev`, and `ghp.keleyaa.com`, and the Mainland China update source `bridgetap.bond` (Alibaba Cloud ESA Pages) | When the user manually checks, enables automatic checks, or downloads an update; when the Mainland China source is selected, the update package and its SHA-256 sidecar are downloaded directly from `bridgetap.bond`; if Alibaba Cloud human verification is triggered, the Launcher opens the actual verification page in embedded WebView2 and retries with the necessary cookies after the user confirms continuation |
 | Plugin store | IP address, User-Agent, and request path; the selected plugin JAR is downloaded during installation | GitHub and similar GitHub mirror proxies | When the user opens the store, refreshes the catalogue, checks versions, or installs a plugin |
 | Player avatars | Java Edition player UUID | `mc-heads.net` and `crafthead.net` | To display the current account’s or another selectable account’s avatar |
 | Discord Rich Presence | Local process ID, Discord application ID, fixed title “Xelun Launcher,” current status text, and start time | The local Discord client; if Discord presence is enabled, the card may be shown to Discord friends or viewers | When the feature is not disabled and Discord is running locally; it can be disabled at any time in Settings |
@@ -180,7 +180,7 @@ The principal local data locations include:
 4. `%LOCALAPPDATA%\Xelun\plugin\bridgetap-replays\data\`: local replays, islands, and related temporary files;
 5. `%LOCALAPPDATA%\Xelun\client-launch.json`: the selected launch client and cached Lunar Electron executable path;
 6. `%LOCALAPPDATA%\Xelun\server-icons\`: a server-icon cache named with SHA-256 hashes of server addresses;
-7. the game client configuration directory: `servers.dat`, BridgeTap’s `bridgetap.properties`, local statistics, and history;
+7. `servers.dat` in the game client configuration directory, plus BridgeTap’s shared configuration at `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties`, local statistics, and history;
 8. the Lunar Client/account configuration directory: the user’s existing `settings/game/accounts.json`, the `accounts.json.bak` backup created before an account switch or token refresh, game configuration, and runtime data. The Launcher reads or writes only files necessary for launch, account selection, session authentication, and quick join; and
 9. `%LOCALAPPDATA%\Xelun\runtime\badlion-headless-host.js`: the Badlion headless launch and session-authentication script written by the current version; it contains no user tokens.
 
@@ -193,7 +193,7 @@ These locations are stored under the permissions of the current Windows user. Th
 3. BridgeTap Replays retains replays marked as protected or imported by the user. For ordinary automatic recordings that are neither protected nor imported, when the number exceeds 50, the oldest recordings are deleted first. The user may manually delete any remaining recordings.
 4. Island files and replays manually saved or imported by the user remain until the user deletes them.
 5. Temporary Lunar session tokens and Badlion JWTs remain only in headless-host memory and are discarded when the host exits. Refreshed Minecraft tokens and `accounts.json.bak` backups follow the retention rules of Lunar Client’s local account file until overwritten, migrated, or deleted by the user.
-6. Deleting the Launcher executable does not necessarily remove data in `%APPDATA%\Xelun` or `%LOCALAPPDATA%\Xelun`. For complete removal, users should also delete those directories and the BridgeTap configuration and statistics files in the game client directory.
+6. Deleting the Launcher executable does not necessarily remove data in `%APPDATA%\Xelun` or `%LOCALAPPDATA%\Xelun`. For complete removal, users should also delete those directories (including `%LOCALAPPDATA%\Xelun\runtime\config\bridgetap.properties`) and BridgeTap statistics files in the game client directory.
 
 ### 7.3 Retention of Uploaded Replays
 
@@ -262,7 +262,8 @@ Users may withdraw consent or stop the relevant processing by:
 4. disabling automatic recording, automatic injection, or automatic launch;
 5. disabling or deleting the relevant built-in or third-party plugins;
 6. ceasing to upload replays and requesting deletion of uploaded records where needed; or
-7. ceasing to open the plugin store, retrieve avatars, refresh saved-server status, use quick join, or use external account-refresh functions.
+7. ceasing to open the plugin store, retrieve avatars, refresh saved-server status, use quick join, or use external account-refresh functions; or
+8. cancelling verification when a human-verification page appears, or aborting a Mainland China update download.
 
 Withdrawing consent does not affect processing already completed based on the user’s consent or affirmative action before withdrawal, nor does it affect information that must be processed by law to provide the core local functions.
 
@@ -282,8 +283,8 @@ Users who believe that a data processing activity violates this Policy or applic
 
 1. The main Launcher does not use website tracking cookies and does not run advertising or cross-site behavioral tracking technologies.
 2. The Launcher interface may use WebView2 local storage for language, interface state, or theme-related settings. The data is stored in the local WebView2 user-data directory.
-3. When a Mainland China replay upload triggers Alibaba Cloud human verification, the Launcher opens the actual `https://bridgetap.bond` page in an embedded WebView2 window. That page may use cookies, browser storage, and anti-abuse scripts necessary to complete security verification. The cookies are stored in the local WebView2 cookie container and, after the user confirms continuation, are used to submit verification and retry the upload request to `bridgetap.bond`.
-4. The embedded verification page is governed by the website’s own privacy policy. When the user cancels verification, the Launcher closes the dialog and navigates the verification frame to a blank page. The actual removal time of website cookies in WebView2 remains subject to the site’s cookie expiration rules and WebView2 data-management mechanisms.
+3. When a Mainland China replay upload or Launcher update download triggers Alibaba Cloud human verification, the Launcher opens the actual `https://bridgetap.bond` page in an embedded WebView2 window. That page may use cookies, browser storage, and anti-abuse scripts necessary to complete security verification. The cookies are stored in the local WebView2 cookie container and, after the user confirms continuation, are used to submit verification and retry the upload or download request to `bridgetap.bond`.
+4. The embedded verification page is governed by the website’s own privacy policy. When the user cancels verification or aborts the corresponding download, the Launcher closes the dialog and navigates the verification frame to a blank page. The actual removal time of website cookies in WebView2 remains subject to the site’s cookie expiration rules and WebView2 data-management mechanisms.
 
 ## 11. Privacy Requests and Contact Information
 
