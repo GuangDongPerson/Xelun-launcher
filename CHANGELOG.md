@@ -2,7 +2,7 @@
 
 All notable changes to the launcher are recorded below. This first part is English-only; the corresponding Chinese text follows in the second part.
 
-## [2.1.7] - 2026-12-15
+## [2.1.7] - 2026-12-29
 
 ### Added
 
