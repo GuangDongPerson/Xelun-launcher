@@ -87,7 +87,7 @@ code is maintained in separate repositories.
 
 ## Installation
 
-1. Open [release 2.1.7](https://github.com/GuangDongPerson/bridgetap-launcher/releases/latest).
+1. Open [release 2.1.8](https://github.com/GuangDongPerson/bridgetap-launcher/releases/latest).
 2. Launch *Badlion/Lunar Client* with **Java 8** or later.
 3. Wait for the launcher to detect the game process.
 4. Click the "launch" button or Wait for the launcher to launch automatically (if "Auto-launch" is enabled in settings)

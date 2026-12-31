@@ -1,4 +1,4 @@
-# Xelun 插件开发规范 v2.2.3
+# Xelun 插件开发规范 v2.2.4
 
 本文件为简体中文全文。英文全文在本文件后半部分，两者内容等价，互不交叉。
 
@@ -33,6 +33,8 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
 **注入扩容与共享文字边界修订（v2.2.2，2026-12-27）。** 取消注入清单、agent 列表与 hook 表的固定槽位：`inject.exe` 按实际目录动态扩容，`payload.dll` 按 `bootstrap.ini` 动态扩容，不再于 8 个或 32 个插件处静默截断。同步明确：Chat Commands 的 `run_command` / `suggest_command` / `hoverEvent` 必须能独立构造，不得依赖 BridgeTap overlay agent；共享 HUD 字体接口必须提供显式设备比例版本，固定尺寸界面不得继承 HUD Scale；共享文字后端须缓存已完成排版的行，禁止每帧重复解析样式和重建字形布局。
 
 **游戏字体与资源重载一致性修订（v2.2.3）。** 补充共享 HUD 文字后端的游戏字体契约：完整复现 Minecraft 1.8.9 `FontRenderer` 的 256 槽 `ascii.png` 映射、仅按 alpha 通道测量墨迹、Unicode 页回退和 8 GUI px 原生字格；共享后端必须让调用方查询当前字体模式或等价行高信息，不得把 9px 系统字体行高硬套给游戏字体。资源包重载后必须失效并重建字形、Unicode 页、排版与度量缓存，优先监听客户端资源重载，无法监听时使用低频内容指纹回退。
+
+**依赖声明澄清（v2.2.4）。** §4.2 / §4.3 明确 `requires` 只写代码真实用到的前置、用不到就整个省略；§4.2 / §4.5 / §4.6.2 / §4.7 示例中的 `bridgetap` 改成中性占位 `hud-core`，并新增 §15.1.6 避坑条目，避免把示例当模板给无关插件加上 BridgeTap 前置。
 
 \---
 
@@ -272,7 +274,7 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
 ```json
 "requires": {
   "required": { "chat-commands": ">=1.0.0" },
-  "recommended": { "bridgetap": ">=1.3.21" }
+  "recommended": { "hud-core": ">=1.0.0" }
 }
 ```
 
@@ -281,14 +283,16 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
 * 两级的值都是 `{ "<插件 id>": "<版本约束>" }`，与 `depends` 的写法一致。版本约束目前**只用于展示**，不做比较（理由同 §3.5：插件生态里天天回滚，卡版本只会挡住作者自己）。
 * 键是**插件的 `id`**，不是显示名，也不是目录名——`id` 会被规范成目录名，用目录名当键在有人改了 `id` 之后就对不上了。
 * 两级都可以省略，`requires` 整个也可以省略。
+* **只声明真的用到的前置。** `requires` 不是"推荐配置"。插件代码没有实际调用对方的类/接口，就不该把它写进来——用不到就整项省略（`requires` 整体可省）。示例里的插件 id 只是格式演示，不是默认前置，别照抄。
 
 **为什么不用一个字段装两级。** `depends` 是一个扁平映射，只能表达"我需要谁"；而实际要区分"没有它我这插件就是个废件"和"有它更好，没有也能跑"。这两种情况在启动器里的处理完全不同——一个是弹回开关，一个是弹条提示——用同一个字段装不下。
 
-### 4.3 三条语义约束
+### 4.3 四条语义约束
 
 1. **不自举**：`required` / `recommended` 里出现自己的 `id`，这一项被忽略。自称前置的插件在启用时会等自己，那是一个死锁。
 2. **不传递保证**：A 必要 B、B 必要 C，A 的 `required` 里只写 B 就够了。启动器会在启用 A 时把 B 的 `required` 一并展开（§4.8），但**作者不要依赖这一点去省掉声明**——用户也可能先把 B 单独关掉。
 3. **不自动安装**：声明前置不会让启动器去下载或复制别人的 jar。它只影响"能不能启用"和"提示什么"。这与 §1.2 的第二条硬约束是同一件事：插件生态里没有仓库解析器，也没有依赖图求解器。
+4. **只声明真实依赖**：`requires` 里的每一项都要对应代码里真实的调用或依赖。没用到 BridgeTap 任何特性的插件不要写 `bridgetap`——写进 `recommended` 只会弹没来由的"推荐安装前置 bridgetap"，写进 `required` 更会直接把启用拦掉。`requires` 整个省略是常态，不是例外。
 
 ### 4.4 `depends` 的去留
 
@@ -309,7 +313,7 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
   "launcherVersion": ">=2.0.1",
   "requires": {
     "required": { "chat-commands": ">=1.3.21" },
-    "recommended": { "bridgetap": ">=1.3.21" }
+    "recommended": { "hud-core": ">=1.0.0" }
   },
   "settings": \[
     { "key": "enabled", "type": "switch",
@@ -319,7 +323,7 @@ v1.0 与 v1.1 的全部技术内容在 v2.0 中一条未删。删掉的只有重
 }
 ```
 
-这个插件：编译用了 JDK 17（卡片会显示「Java 版本需 ≥17」）；要求启动器 ≥2.0.1；没有 chat-commands 就不能启用；没有 bridgetap 也能启用，但会提示一句。
+这个插件：编译用了 JDK 17（卡片会显示「Java 版本需 ≥17」）；要求启动器 ≥2.0.1；没有 chat-commands 就不能启用；没有 hud-core 也能启用，但会提示一句。
 
 ### 4.6 展示
 
@@ -348,7 +352,7 @@ Java 8 不显示徽标：它是基准，绝大多数插件都是 8，给每个�
 
 ```
 必要前置   chat-commands
-推荐前置   bridgetap
+推荐前置   hud-core
 ```
 
 * 每一行只列**显示名**，不列版本约束（约束目前不参与判定，列出来只会让人以为它有用）。
@@ -390,7 +394,7 @@ toast：该插件需要前置 chat-commands，安装后方可启用
 #### ③ 推荐前置缺失
 
 ```
-toast：该插件推荐安装前置 bridgetap
+toast：该插件推荐安装前置 hud-core
 开关：保持开启，启用照常完成
 ```
 
@@ -1526,6 +1530,13 @@ BridgeTap Replays 必须显式以该版 shaded Agent 作为编译 API，并传�
 * **处理**：打包后跑 §9.7 第 1 条，把扫出来的最大 major 反推版本号（52→8，61→17，65→21）。只有真的用了 17 的语法或 API，才写 17。
 * **关联**：§9.9.1 / §9.9.2
 
+#### 15.1.6 照抄示例，把 bridgetap 写成无关插件的前置
+
+* **现象**：一个完全没用 BridgeTap 特性的插件，描述符里却写了 `"recommended": { "bridgetap": ">=1.3.21" }`（或更糟，写进 `required`），启用时弹「推荐安装前置 bridgetap」或直接被拦。
+* **根因**：把 §4.2 / §4.5 示例里的 `bridgetap` 当成默认模板照抄。示例里的插件 id 只是格式演示。
+* **处理**：`requires` 只写代码真的用到的前置，用不到就整项删掉。打包前 `rg bridgetap plugin.json src/` 自查：没有任何实际引用就别写。
+* **关联**：§4.2 / §4.3 第 4 条
+
 ### 15.2 入口、类加载与"我在哪"
 
 #### 15.2.1 bootstrap 加载的类没有 ProtectionDomain
@@ -2052,7 +2063,7 @@ Agent 开发要把"失败发生在哪一层"说清楚，不能只看最终功能
 
 \---
 
-# Xelun Plugin Development Specification v2.2.3
+# Xelun Plugin Development Specification v2.2.4
 
 This is the complete English text. The Simplified Chinese text is in the first half of this file. The two are equivalent and do not interleave.
 
@@ -2085,6 +2096,8 @@ Every technical statement from v1.0 and v1.1 survives in v2.0. What was removed 
 **Dynamic injection and shared-text boundary revision (v2.2.2, 2026-12-27).** Fixed slots are removed from the inventory, agent list and hook table: `inject.exe` now grows the inventory to the actual folder count, `payload.dll` grows with the entries in `bootstrap.ini`, and no silent truncation occurs at 8 or 32 plugins. This revision also requires Chat Commands' `run_command` / `suggest_command` / `hoverEvent` support to build components independently of the BridgeTap overlay agent; requires a shareable HUD text API with an explicit device scale so fixed-size screens cannot inherit HUD Scale; and requires the shared text backend to cache prepared lines instead of re-parsing styles and rebuilding glyph layouts every frame.
 
 **Game-font and resource-reload consistency revision (v2.2.3).** This revision adds the game-font contract for the shared HUD text backend: reproduce Minecraft 1.8.9 `FontRenderer`'s full 256-slot `ascii.png` mapping, measure ink by alpha only, fall back to Unicode pages, and preserve the native 8 GUI px glyph cell. The shared backend must expose the active font mode or equivalent line-height information so callers do not apply the 9 px system-font line height to game-font text. When a resource pack reloads, decoded glyphs, Unicode pages, layout and measurement caches must be invalidated and rebuilt; prefer the client reload listener and use a low-frequency content-fingerprint fallback when no listener is available.
+
+**Dependency-declaration clarification (v2.2.4).** §4.2 / §4.3 now state that `requires` lists only prerequisites the code actually uses, and that the field is omitted entirely when nothing is used. The `bridgetap` example ids in §4.2 / §4.5 / §4.6.2 / §4.7 are replaced with the neutral placeholder `hud-core`, and §15.1.6 is added so the examples are not copied as a default prerequisite for unrelated plugins.
 
 \---
 
@@ -2324,7 +2337,7 @@ Only `javaVersion` does not gate. The launcher cannot read the client JVM's vers
 ```json
 "requires": {
   "required": { "chat-commands": ">=1.0.0" },
-  "recommended": { "bridgetap": ">=1.3.21" }
+  "recommended": { "hud-core": ">=1.0.0" }
 }
 ```
 
@@ -2333,14 +2346,16 @@ Only `javaVersion` does not gate. The launcher cannot read the client JVM's vers
 * Both levels map `{ "<plugin id>": "<version constraint>" }`, the same shape as `depends`. The constraint is **display only** for now; it is not compared (same reason as §3.5: this ecosystem rolls back constantly, and pinning versions only blocks the author).
 * The key is the **plugin `id`**, not the display name and not the folder name. Since `id` is normalised into the folder name, using the folder name as a key breaks the moment somebody changes `id`.
 * Either level may be omitted, and so may `requires` as a whole.
+* **Declare only what you actually use.** `requires` is not a "recommended config". If the plugin's code does not call or depend on another plugin's classes or interfaces, do not list it — omit the whole `requires` field. The plugin ids in the examples are format illustrations only, not defaults; do not copy them.
 
 **Why not one field for both levels.** `depends` is a flat map: it can say *who* you need, not *how badly*. The launcher treats the two cases completely differently — one springs the switch back, the other shows a toast — and a single field cannot carry that distinction.
 
-### 4.3 Three Semantic Rules
+### 4.3 Four Semantic Rules
 
 1. **No self-reference**: if the plugin's own `id` appears under `required` or `recommended`, that entry is ignored. A plugin that is its own prerequisite would wait for itself, which is a deadlock.
 2. **No transitive guarantee**: if A requires B and B requires C, A only needs to declare B. The launcher expands B's `required` when enabling A (§4.8), but **authors must not rely on that to skip declarations** — the user may also disable B on its own.
 3. **No automatic installation**: declaring a prerequisite never makes the launcher download or copy somebody else's jar. It only affects whether enabling is allowed and what is shown. This is the same statement as the second hard rule in §1.2: there is no repository resolver and no dependency-graph solver here.
+4. **Declare real dependencies only**: every entry in `requires` must correspond to a real call or dependency in the code. A plugin that uses no BridgeTap feature must not list `bridgetap` — under `recommended` it only produces a pointless "works better with bridgetap" toast, and under `required` it blocks enabling outright. Omitting `requires` altogether is the normal case, not the exception.
 
 ### 4.4 What Happens to `depends`
 
@@ -2361,7 +2376,7 @@ Only `javaVersion` does not gate. The launcher cannot read the client JVM's vers
   "launcherVersion": ">=2.0.1",
   "requires": {
     "required": { "chat-commands": ">=1.3.21" },
-    "recommended": { "bridgetap": ">=1.3.21" }
+    "recommended": { "hud-core": ">=1.0.0" }
   },
   "settings": \[
     { "key": "enabled", "type": "switch",
@@ -2371,7 +2386,7 @@ Only `javaVersion` does not gate. The launcher cannot read the client JVM's vers
 }
 ```
 
-This plugin was compiled with JDK 17 (the card will show "Requires Java ≥17"), demands launcher ≥2.0.1, cannot be enabled without chat-commands, and enables fine without bridgetap but says so.
+This plugin was compiled with JDK 17 (the card will show "Requires Java ≥17"), demands launcher ≥2.0.1, cannot be enabled without chat-commands, and enables fine without hud-core but says so.
 
 ### 4.6 Display
 
@@ -2400,7 +2415,7 @@ Two rows, each present only when its list is non-empty:
 
 ```
 Required      chat-commands
-Recommended   bridgetap
+Recommended   hud-core
 ```
 
 * Each row lists **display names only**, no version constraints (constraints do not participate in any decision; printing them only suggests they do).
@@ -2442,7 +2457,7 @@ switch: springs back to off
 #### ③ Recommended prerequisite missing
 
 ```
-toast: Works better with bridgetap
+toast: Works better with hud-core
 switch: stays on, enabling completes
 ```
 
@@ -3577,6 +3592,13 @@ This chapter is a retrospective from a real development cycle, not an API refere
 * **Cause**: reading "the build machine is 17" as "it needs 17". `javac --release 17` is an explicit choice; `javaVersion` follows the artifact's major version, not the build machine's JDK.
 * **Fix**: after packaging, run step 1 of §9.7 and derive the number from the maximum major (52→8, 61→17, 65→21). Write 17 only when you truly used 17's syntax or APIs.
 * **See**: §9.9.1 / §9.9.2
+
+#### 15.1.6 Copy-pasting an example turns bridgetap into an unrelated plugin's prerequisite
+
+* **Symptom**: a plugin that uses no BridgeTap feature declares `"recommended": { "bridgetap": ">=1.3.21" }` (or worse, puts it under `required`) and the enable flow shows "works better with bridgetap" or blocks enabling outright.
+* **Cause**: treating `bridgetap` from the §4.2 / §4.5 examples as a default template. The plugin ids in the examples are format illustrations only.
+* **Fix**: declare only prerequisites the code really uses; delete the whole entry when nothing is used. Before packaging run `rg bridgetap plugin.json src/` as a self-check — no real reference means no declaration.
+* **See**: §4.2 / §4.3 rule 4
 
 ### 15.2 Entry Points, Class Loading, and "Where Am I"
 

@@ -2,6 +2,17 @@
 
 All notable changes to the launcher are recorded below. This first part is English-only; the corresponding Chinese text follows in the second part.
 
+## [2.1.8] - 2027-01-01
+
+### Changed
+
+- Updated the bundled built-in plugins: BridgeTap and Chat Commands to 1.3.36 (including the rebuilt BridgeTap HUD library) and BridgeTap Replays to 1.0.51, replacing the 2.1.7 copies.
+- Updated the Plugin Development Specification to v2.2.4: dependency examples now use the neutral placeholder `hud-core` instead of `bridgetap`, and the spec now requires a plugin to declare only the prerequisites its code actually uses.
+
+### Fixed
+
+- Fixed OptiFine/MCPatcher custom-sky textures still turning black while the BridgeTap HUD was enabled on Badlion by recording `GL_TEXTURE_BINDING_2D` before the HUD draw and explicitly restoring it in `finally`, on top of the existing attribute-stack and GlStateManager cache restore.
+
 ## [2.1.7] - 2026-12-29
 
 ### Added
@@ -752,6 +763,17 @@ All notable changes to the launcher are recorded below. This first part is Engli
 # Xelun 启动器变更记录
 
 以下为与前半部分英文逐版本对应的中文说明。
+
+## [2.1.8] - 2026-12-15
+
+### 变更
+
+- 更新内置插件：BridgeTap 与 Chat Commands 升至 1.3.36（含重建的 BridgeTap HUD 库），BridgeTap Replays 升至 1.0.51，替换 2.1.7 的旧 JAR。
+- 将插件开发规范更新至 v2.2.4：依赖示例改用中性占位 `hud-core` 而不是 `bridgetap`，并明确规范要求插件只声明代码真正用到的前置。
+
+### 修复
+
+- 修复 Badlion 上启用 BridgeTap HUD 时，OptiFine/MCPatcher 自定义天空材质会变黑的问题：HUD 绘制前记录 `GL_TEXTURE_BINDING_2D`，并在 `finally` 中显式恢复，作为现有属性栈与 GlStateManager 缓存恢复的补充。
 
 ## [2.1.7] - 2026-12-15
 

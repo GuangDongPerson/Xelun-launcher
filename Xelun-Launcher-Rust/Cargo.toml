@@ -1,6 +1,6 @@
 [package]
 name = "xelun-launcher"
-version = "2.1.7"
+version = "2.1.8"
 edition = "2021"
 description = "Xelun Launcher, rewritten in Rust"
 build = "build.rs"
